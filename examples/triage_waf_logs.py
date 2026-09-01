@@ -24,12 +24,33 @@ import ipaddress
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Literal, Mapping
 from urllib.parse import unquote_plus
 
 from pydantic import BaseModel, ConfigDict, Field, IPvAnyAddress, ValidationError, model_validator
-from moduagent import Agent, AgentRunError, RunLimits, VLLMClient, tool
+from moduagent import Agent, AgentRunError, ConsoleEventSink, RunLimits, VLLMClient, tool
+
+
+MODEL_TIMEOUT_SECONDS = 180.0
+RUN_TIMEOUT_SECONDS = 360.0
+MAX_OUTPUT_TOKENS = 1200
+
+
+_LOG_START = time.perf_counter()
+
+
+def stage_log(stage: str, message: str, *, enabled: bool = True, **fields: Any) -> None:
+    """Print compact application-level progress to stderr."""
+    if not enabled:
+        return
+    elapsed = time.perf_counter() - _LOG_START
+    suffix = " ".join(f"{key}={value}" for key, value in fields.items())
+    line = f"[WAF][+{elapsed:8.3f}s] {stage} {message}"
+    if suffix:
+        line += f" | {suffix}"
+    print(line, file=sys.stderr, flush=True)
 
 
 class WAFEvent(BaseModel):
@@ -332,14 +353,35 @@ def build_evidence(event: WAFEvent, context: InvestigationContext) -> dict[str, 
     }
 
 
-def build_agent(model: Any, event: WAFEvent, context: InvestigationContext) -> Agent:
+def build_agent(
+    model: Any,
+    event: WAFEvent,
+    context: InvestigationContext,
+    *,
+    run_timeout_seconds: float = RUN_TIMEOUT_SECONDS,
+    verbose: bool = True,
+    event_sink: Any = None,
+) -> Agent:
     # The zero-argument Tool is bound to one validated row. The model cannot
     # replace the event by supplying different Tool arguments.
     @tool(timeout_seconds=3, max_result_bytes=16_384)
     def collect_waf_evidence() -> dict[str, Any]:
         """Return bounded local payload features and supplied investigation context."""
 
-        return build_evidence(event, context)
+        stage_log("03 TOOL", "collect_waf_evidence START", enabled=verbose)
+        started = time.perf_counter()
+        evidence = build_evidence(event, context)
+        stage_log(
+            "03 TOOL",
+            "collect_waf_evidence DONE",
+            enabled=verbose,
+            duration=f"{time.perf_counter() - started:.3f}s",
+            alignment=evidence["rule_payload_alignment"],
+            families=",".join(evidence["detected_families"]) or "none",
+            findings=len(evidence["findings"]),
+            waf_effect=evidence["waf_effect"],
+        )
+        return evidence
 
     return Agent.create(
         name="simple-waf-analyst",
@@ -353,8 +395,9 @@ def build_agent(model: Any, event: WAFEvent, context: InvestigationContext) -> A
             max_steps=4,
             max_tool_calls=1,
             max_model_turns=5,
-            timeout_seconds=90,
+            timeout_seconds=run_timeout_seconds,
         ),
+        event_sink=event_sink,
     )
 
 
@@ -377,10 +420,29 @@ def parse_row(raw: Mapping[str, Any]) -> tuple[WAFEvent, InvestigationContext]:
     return WAFEvent.model_validate(event_data), InvestigationContext.model_validate(context_data)
 
 
-async def analyze_row(model: Any, row: Mapping[str, Any]) -> WAFAnalysis:
+async def analyze_row(
+    model: Any,
+    row: Mapping[str, Any],
+    *,
+    run_timeout_seconds: float = RUN_TIMEOUT_SECONDS,
+    verbose: bool = True,
+    event_sink: Any = None,
+) -> WAFAnalysis:
     """Application integration entry point for one parsed WAF table row."""
 
+    stage_log("01 INPUT", "validation START", enabled=verbose)
     event, context = parse_row(row)
+    stage_log(
+        "01 INPUT",
+        "validation DONE",
+        enabled=verbose,
+        company=event.company_name,
+        src=f"{event.src_ip}:{event.src_port}",
+        dest=f"{event.dest_ip}:{event.dest_port}",
+        vendor=event.waf_vendor,
+        action=event.waf_action,
+        payload_len=len(event.payload),
+    )
     request_event = event.model_dump(mode="json")
     request_event["payload"] = event.payload[:4_000]
     request_event["payload_truncated_for_model"] = len(event.payload) > 4_000
@@ -389,8 +451,39 @@ async def analyze_row(model: Any, row: Mapping[str, Any]) -> WAFAnalysis:
         ensure_ascii=False,
     )
     session_id = "waf-" + hashlib.sha256(event.model_dump_json().encode()).hexdigest()[:20]
-    result: WAFAnalysis = await build_agent(model, event, context).ask(request, session_id=session_id)
+    stage_log(
+        "02 AGENT",
+        "run START",
+        enabled=verbose,
+        session_id=session_id,
+        run_timeout=f"{run_timeout_seconds:.0f}s",
+    )
+    started = time.perf_counter()
+    run_result = await build_agent(
+        model,
+        event,
+        context,
+        run_timeout_seconds=run_timeout_seconds,
+        verbose=verbose,
+        event_sink=event_sink,
+    ).run(request, session_id=session_id)
+    stage_log(
+        "02 AGENT",
+        "run TERMINATED",
+        enabled=verbose,
+        duration=f"{time.perf_counter() - started:.3f}s",
+        run_id=run_result.run_id,
+        finish_reason=run_result.finish_reason,
+    )
+    result: WAFAnalysis = run_result.unwrap()
 
+    stage_log(
+        "04 GUARD",
+        "result validation START",
+        enabled=verbose,
+        verdict=result.verdict,
+        confidence=f"{result.confidence:.2f}",
+    )
     expected_effect = "BLOCKED" if event.waf_action == "D" else "PASSED"
     if result.waf_effect != expected_effect:
         raise RuntimeError("model returned waf_effect inconsistent with waf_action")
@@ -416,6 +509,15 @@ async def analyze_row(model: Any, row: Mapping[str, Any]) -> WAFAnalysis:
         and (context.similar_event_count or 0) >= 3
     ):
         raise RuntimeError("tuning requires a repeated same-route/parameter FP pattern")
+    stage_log(
+        "04 GUARD",
+        "result validation DONE",
+        enabled=verbose,
+        verdict=result.verdict,
+        confidence=f"{result.confidence:.2f}",
+        risk=result.risk_score,
+        impact=result.impact_status,
+    )
     return result
 
 
@@ -435,14 +537,83 @@ async def main() -> int:
     parser = argparse.ArgumentParser(description="WAF TP/FP analyzer using ModuAgent")
     parser.add_argument("--input", "-i", help="JSON file; stdin when omitted")
     parser.add_argument("--demo", action="store_true", help="run built-in sample")
+    parser.add_argument(
+        "--model-timeout",
+        type=float,
+        default=MODEL_TIMEOUT_SECONDS,
+        help="timeout for each vLLM HTTP model call (default: 180s)",
+    )
+    parser.add_argument(
+        "--run-timeout",
+        type=float,
+        default=RUN_TIMEOUT_SECONDS,
+        help="timeout for the whole Agent run (default: 360s)",
+    )
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=MAX_OUTPUT_TOKENS,
+        help="maximum generated tokens per model call (default: 1200)",
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="disable progress logs; print only final JSON/error",
+    )
+    parser.add_argument(
+        "--event-log-json",
+        action="store_true",
+        help="render ModuAgent runtime events as JSON lines instead of pretty text",
+    )
     args = parser.parse_args()
 
     try:
+        verbose = not args.quiet
+        stage_log("00 PROGRAM", "START", enabled=verbose)
         row = load_input(args.input, args.demo)
+        stage_log(
+            "00 INPUT",
+            "loaded",
+            enabled=verbose,
+            source=("demo" if args.demo else (args.input or "stdin")),
+        )
+        if args.model_timeout <= 0 or args.run_timeout <= 0 or args.max_tokens < 256:
+            raise ValueError("timeouts must be positive and max-tokens must be >= 256")
+        if args.run_timeout <= args.model_timeout:
+            raise ValueError("run-timeout must be greater than model-timeout")
+
+        event_sink = None
+        if verbose:
+            event_sink = ConsoleEventSink(
+                output_format="json" if args.event_log_json else "pretty",
+                detail="detailed",
+                language="ko",
+                include_timestamp=True,
+            )
+        stage_log(
+            "00 MODEL",
+            "client OPEN",
+            enabled=verbose,
+            model_timeout=f"{args.model_timeout:.0f}s",
+            run_timeout=f"{args.run_timeout:.0f}s",
+            max_tokens=args.max_tokens,
+        )
         async with VLLMClient.from_env(
-            default_options={"temperature": 0, "max_tokens": 1_600},
+            timeout=args.model_timeout,
+            default_options={"temperature": 0, "max_tokens": args.max_tokens},
+            # vLLM supports chat_template_kwargs. Reasoning-capable templates
+            # such as Qwen3 can use this to avoid spending the timeout budget
+            # on long hidden/visible thinking for this classification task.
+            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
         ) as model:
-            analysis = await analyze_row(model, row)
+            analysis = await analyze_row(
+                model,
+                row,
+                run_timeout_seconds=args.run_timeout,
+                verbose=verbose,
+                event_sink=event_sink,
+            )
+        stage_log("05 PROGRAM", "DONE", enabled=verbose)
         print(analysis.model_dump_json(indent=2))
         return 0
     except (ValidationError, ValueError, TypeError, json.JSONDecodeError) as exc:
