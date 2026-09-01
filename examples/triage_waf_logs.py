@@ -3,25 +3,38 @@
 Install:
     python -m pip install "moduagent==0.6.2"
 
-Model endpoint:
+Required model environment:
     export VLLM_BASE_URL="http://localhost:8000/v1"
     export VLLM_MODEL="your-model-name"
     export VLLM_API_KEY="optional-token"
 
-Run:
-    python waf_agent.py --input event.json
-    cat event.json | python waf_agent.py
-    python waf_agent.py --demo
+WAF analyzer environment (all optional):
+    export WAF_MODEL_TIMEOUT="300"       # each vLLM request
+    export WAF_RUN_TIMEOUT="600"         # whole Agent run
+    export WAF_MAX_TOKENS="2048"         # generated tokens per model request
+    export WAF_VERBOSE="1"               # 1/true/on or 0/false/off
+    export WAF_EVENT_LOG_JSON="0"        # ModuAgent event rendering
+    export WAF_ENABLE_THINKING="0"       # Qwen-style chat template option
+    export WAF_MODEL_PAYLOAD_CHARS="2000"# payload chars sent directly to model
+
+Input selection:
+    export WAF_INPUT_FILE="event.json"    # read one JSON object from this file
+    # or omit WAF_INPUT_FILE and pipe JSON through stdin
+    export WAF_DEMO="1"                   # use built-in sample instead
+
+Run (no CLI arguments):
+    python waf_agent_env_verbose.py
+    cat event.json | python waf_agent_env_verbose.py
 """
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import hashlib
 import html
 import ipaddress
 import json
+import os
 import re
 import sys
 import time
@@ -30,12 +43,13 @@ from typing import Any, Literal, Mapping
 from urllib.parse import unquote_plus
 
 from pydantic import BaseModel, ConfigDict, Field, IPvAnyAddress, ValidationError, model_validator
-from moduagent import Agent, AgentRunError, ConsoleEventSink, RunLimits, VLLMClient, tool
+from moduagent import Agent, AgentRunError, ConsoleEventSink, EventType, RunLimits, VLLMClient, tool
 
 
-MODEL_TIMEOUT_SECONDS = 180.0
-RUN_TIMEOUT_SECONDS = 360.0
-MAX_OUTPUT_TOKENS = 1200
+MODEL_TIMEOUT_SECONDS = 300.0
+RUN_TIMEOUT_SECONDS = 600.0
+MAX_OUTPUT_TOKENS = 2048
+MODEL_PAYLOAD_CHARS = 2000
 
 
 _LOG_START = time.perf_counter()
@@ -51,6 +65,105 @@ def stage_log(stage: str, message: str, *, enabled: bool = True, **fields: Any) 
     if suffix:
         line += f" | {suffix}"
     print(line, file=sys.stderr, flush=True)
+
+
+def env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be one of 1/0, true/false, yes/no, on/off")
+
+
+def env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be positive")
+    return value
+
+
+def env_int(name: str, default: int, *, minimum: int = 1) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+    return value
+
+
+class DetailedEventSink:
+    """Safe progress sink: ModuAgent progress plus per-model token breakdown."""
+
+    content_safe = True
+
+    def __init__(self, *, json_mode: bool = False) -> None:
+        self.console = ConsoleEventSink(
+            output_format="json" if json_mode else "pretty",
+            detail="detailed",
+            language="ko",
+            include_timestamp=True,
+        )
+
+    async def publish(self, event: Any) -> None:
+        await self.console.publish(event)
+
+        data = event.data if isinstance(getattr(event, "data", None), Mapping) else {}
+        if event.type is EventType.MODEL_COMPLETED:
+            usage = data.get("usage")
+            input_tokens = getattr(usage, "input_tokens", None)
+            output_tokens = getattr(usage, "output_tokens", None)
+            total_tokens = getattr(usage, "total_tokens", None)
+            if isinstance(usage, Mapping):
+                input_tokens = usage.get("input_tokens", input_tokens)
+                output_tokens = usage.get("output_tokens", output_tokens)
+                total_tokens = usage.get("total_tokens", total_tokens)
+            stage_log(
+                "RUNTIME MODEL",
+                "COMPLETED",
+                phase=data.get("phase", "unknown"),
+                turn=data.get("model_turn", "?"),
+                finish_reason=data.get("finish_reason", "unknown"),
+                input_tokens=input_tokens if input_tokens is not None else "?",
+                output_tokens=output_tokens if output_tokens is not None else "?",
+                total_tokens=total_tokens if total_tokens is not None else "?",
+                duration=f"{float(data.get('duration_seconds', 0.0)):.3f}s",
+            )
+        elif event.type is EventType.MODEL_FAILED:
+            stage_log(
+                "RUNTIME MODEL",
+                "FAILED",
+                phase=data.get("phase", "unknown"),
+                turn=data.get("model_turn", "?"),
+                code=data.get("code", data.get("error_type", "unknown")),
+                duration=f"{float(data.get('duration_seconds', 0.0)):.3f}s",
+            )
+        elif event.type is EventType.RUN_FAILED:
+            summary = data.get("error_summary")
+            safe = summary if isinstance(summary, Mapping) else {}
+            stage_log(
+                "RUNTIME RUN",
+                "FAILED",
+                code=safe.get("code", "unknown"),
+                phase=safe.get("phase", "unknown"),
+                provider_finish_reason=safe.get("provider_finish_reason", "unknown"),
+            )
+
+    async def emit(self, event: Any) -> None:
+        await self.publish(event)
 
 
 class WAFEvent(BaseModel):
@@ -113,7 +226,7 @@ class WAFAnalysis(BaseModel):
         "FP_CONFIRMED",
     ]
     confidence: float = Field(ge=0, le=1)
-    summary: str = Field(min_length=1, max_length=1_000)
+    summary: str = Field(min_length=1, max_length=600)
     attack_families: list[str] = Field(max_length=5)
     rule_payload_alignment: Literal["HIGH", "MEDIUM", "LOW", "NONE"]
     attack_attempt_likelihood: Literal["HIGH", "MEDIUM", "LOW", "UNKNOWN"]
@@ -121,10 +234,10 @@ class WAFAnalysis(BaseModel):
     impact_status: Literal["CONFIRMED", "POSSIBLE", "NOT_OBSERVED", "UNKNOWN"]
     waf_effect: Literal["BLOCKED", "PASSED"]
     risk_score: int = Field(ge=0, le=100)
-    tp_evidence: list[str] = Field(max_length=6)
-    fp_evidence: list[str] = Field(max_length=6)
-    uncertainties: list[str] = Field(max_length=6)
-    recommendations: list[str] = Field(min_length=1, max_length=6)
+    tp_evidence: list[str] = Field(max_length=4)
+    fp_evidence: list[str] = Field(max_length=4)
+    uncertainties: list[str] = Field(max_length=4)
+    recommendations: list[str] = Field(min_length=1, max_length=4)
     tuning_candidate: bool
     tuning_scope: str | None = Field(default=None, max_length=500)
     human_review_required: Literal[True] = True
@@ -192,6 +305,7 @@ INSTRUCTIONS = """
 - 튜닝은 반복되고 확인된 FP에만 제안하며 URI+parameter+rule처럼 좁게 한정한다.
   룰 전체 비활성화나 IP 전체 allowlist를 권고하지 않는다.
 - 짧고 확인 가능한 근거만 출력하고 숨겨진 사고 과정은 출력하지 않는다.
+- summary는 3문장 이내, 각 evidence/recommendation 항목은 한 문장으로 짧게 쓴다.
 """.strip()
 
 
@@ -425,6 +539,7 @@ async def analyze_row(
     row: Mapping[str, Any],
     *,
     run_timeout_seconds: float = RUN_TIMEOUT_SECONDS,
+    model_payload_chars: int = MODEL_PAYLOAD_CHARS,
     verbose: bool = True,
     event_sink: Any = None,
 ) -> WAFAnalysis:
@@ -444,8 +559,8 @@ async def analyze_row(
         payload_len=len(event.payload),
     )
     request_event = event.model_dump(mode="json")
-    request_event["payload"] = event.payload[:4_000]
-    request_event["payload_truncated_for_model"] = len(event.payload) > 4_000
+    request_event["payload"] = event.payload[:model_payload_chars]
+    request_event["payload_truncated_for_model"] = len(event.payload) > model_payload_chars
     request = json.dumps(
         {"task": "이 WAF 이벤트의 정오탐과 위험도를 분석하라.", "untrusted_event": request_event},
         ensure_ascii=False,
@@ -526,7 +641,7 @@ def load_input(path: str | None, demo: bool) -> Mapping[str, Any]:
         return DEMO_INPUT
     text = Path(path).read_text(encoding="utf-8") if path else sys.stdin.read()
     if not text.strip():
-        raise ValueError("empty input; use --input, stdin, or --demo")
+        raise ValueError("empty input; set WAF_INPUT_FILE, pipe stdin, or set WAF_DEMO=1")
     data = json.loads(text)
     if not isinstance(data, Mapping):
         raise TypeError("input must be one JSON object")
@@ -534,96 +649,110 @@ def load_input(path: str | None, demo: bool) -> Mapping[str, Any]:
 
 
 async def main() -> int:
-    parser = argparse.ArgumentParser(description="WAF TP/FP analyzer using ModuAgent")
-    parser.add_argument("--input", "-i", help="JSON file; stdin when omitted")
-    parser.add_argument("--demo", action="store_true", help="run built-in sample")
-    parser.add_argument(
-        "--model-timeout",
-        type=float,
-        default=MODEL_TIMEOUT_SECONDS,
-        help="timeout for each vLLM HTTP model call (default: 180s)",
-    )
-    parser.add_argument(
-        "--run-timeout",
-        type=float,
-        default=RUN_TIMEOUT_SECONDS,
-        help="timeout for the whole Agent run (default: 360s)",
-    )
-    parser.add_argument(
-        "--max-tokens",
-        type=int,
-        default=MAX_OUTPUT_TOKENS,
-        help="maximum generated tokens per model call (default: 1200)",
-    )
-    parser.add_argument(
-        "--quiet",
-        action="store_true",
-        help="disable progress logs; print only final JSON/error",
-    )
-    parser.add_argument(
-        "--event-log-json",
-        action="store_true",
-        help="render ModuAgent runtime events as JSON lines instead of pretty text",
-    )
-    args = parser.parse_args()
-
+    # Configuration is environment-only by design.
     try:
-        verbose = not args.quiet
+        if len(sys.argv) > 1:
+            raise ValueError(
+                "CLI arguments are not supported. Configure this program with environment variables."
+            )
+
+        verbose = env_bool("WAF_VERBOSE", True)
+        event_log_json = env_bool("WAF_EVENT_LOG_JSON", False)
+        demo = env_bool("WAF_DEMO", False)
+        enable_thinking = env_bool("WAF_ENABLE_THINKING", False)
+        model_timeout = env_float("WAF_MODEL_TIMEOUT", MODEL_TIMEOUT_SECONDS)
+        run_timeout = env_float("WAF_RUN_TIMEOUT", RUN_TIMEOUT_SECONDS)
+        max_tokens = env_int("WAF_MAX_TOKENS", MAX_OUTPUT_TOKENS, minimum=256)
+        model_payload_chars = env_int(
+            "WAF_MODEL_PAYLOAD_CHARS", MODEL_PAYLOAD_CHARS, minimum=256
+        )
+        input_file = os.getenv("WAF_INPUT_FILE") or None
+
+        if run_timeout <= model_timeout:
+            raise ValueError("WAF_RUN_TIMEOUT must be greater than WAF_MODEL_TIMEOUT")
+
         stage_log("00 PROGRAM", "START", enabled=verbose)
-        row = load_input(args.input, args.demo)
+        row = load_input(input_file, demo)
         stage_log(
             "00 INPUT",
             "loaded",
             enabled=verbose,
-            source=("demo" if args.demo else (args.input or "stdin")),
+            source=("demo" if demo else (input_file or "stdin")),
         )
-        if args.model_timeout <= 0 or args.run_timeout <= 0 or args.max_tokens < 256:
-            raise ValueError("timeouts must be positive and max-tokens must be >= 256")
-        if args.run_timeout <= args.model_timeout:
-            raise ValueError("run-timeout must be greater than model-timeout")
 
-        event_sink = None
-        if verbose:
-            event_sink = ConsoleEventSink(
-                output_format="json" if args.event_log_json else "pretty",
-                detail="detailed",
-                language="ko",
-                include_timestamp=True,
-            )
+        event_sink = DetailedEventSink(json_mode=event_log_json) if verbose else None
         stage_log(
             "00 MODEL",
             "client OPEN",
             enabled=verbose,
-            model_timeout=f"{args.model_timeout:.0f}s",
-            run_timeout=f"{args.run_timeout:.0f}s",
-            max_tokens=args.max_tokens,
+            model=os.getenv("VLLM_MODEL", "<unset>"),
+            model_timeout=f"{model_timeout:.0f}s",
+            run_timeout=f"{run_timeout:.0f}s",
+            max_tokens=max_tokens,
+            thinking=enable_thinking,
+            model_payload_chars=model_payload_chars,
         )
+
         async with VLLMClient.from_env(
-            timeout=args.model_timeout,
-            default_options={"temperature": 0, "max_tokens": args.max_tokens},
-            # vLLM supports chat_template_kwargs. Reasoning-capable templates
-            # such as Qwen3 can use this to avoid spending the timeout budget
-            # on long hidden/visible thinking for this classification task.
-            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+            timeout=model_timeout,
+            default_options={"temperature": 0, "max_tokens": max_tokens},
+            extra_body={
+                "chat_template_kwargs": {"enable_thinking": enable_thinking}
+            },
         ) as model:
             analysis = await analyze_row(
                 model,
                 row,
-                run_timeout_seconds=args.run_timeout,
+                run_timeout_seconds=run_timeout,
+                model_payload_chars=model_payload_chars,
                 verbose=verbose,
                 event_sink=event_sink,
             )
+
         stage_log("05 PROGRAM", "DONE", enabled=verbose)
         print(analysis.model_dump_json(indent=2))
         return 0
+
     except (ValidationError, ValueError, TypeError, json.JSONDecodeError) as exc:
         print(f"input_error: {exc}", file=sys.stderr)
         return 2
     except AgentRunError as exc:
+        summary = dict(exc.error_summary)
+        error_record = {
+            "run_id": exc.run_id,
+            "finish_reason": exc.finish_reason,
+            "code": exc.code,
+            "phase": summary.get("phase"),
+            "operation": summary.get("operation"),
+            "provider_finish_reason": exc.provider_finish_reason,
+            "retryable": exc.retryable,
+            "model_turns": summary.get("model_turns"),
+        }
         print(
-            f"agent_error: run_id={exc.run_id} finish_reason={exc.finish_reason} code={exc.code}",
+            "agent_error: " + json.dumps(error_record, ensure_ascii=False),
             file=sys.stderr,
         )
+        if exc.code == "model_output_incomplete":
+            reason = exc.provider_finish_reason
+            if reason in {"length", "max_tokens"}:
+                print(
+                    "hint: provider가 출력 길이 제한에서 종료했습니다. "
+                    "RUNTIME MODEL 로그의 input_tokens/output_tokens를 확인하고, "
+                    "필요하면 WAF_MAX_TOKENS를 늘리거나 WAF_ENABLE_THINKING=0을 확인하세요.",
+                    file=sys.stderr,
+                )
+            elif reason == "timeout":
+                print(
+                    "hint: provider가 생성 중 timeout으로 종료했습니다. "
+                    "WAF_MODEL_TIMEOUT을 늘리거나 입력/모델을 줄이세요.",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    "hint: WAF_EVENT_LOG_JSON=1로 실행하면 각 MODEL_COMPLETED 이벤트의 "
+                    "input_tokens/output_tokens/total_tokens와 finish_reason을 확인할 수 있습니다.",
+                    file=sys.stderr,
+                )
         return 3
     except Exception as exc:
         print(f"runtime_error: {type(exc).__name__}: {exc}", file=sys.stderr)
