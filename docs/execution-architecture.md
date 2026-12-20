@@ -162,6 +162,34 @@ flowchart TD
 공급자가 보낸 조각을 합친 값과 최종 본문이 다르면 최종 본문을 사용합니다.
 `stream_all()`의 내부 단계 이벤트는 실행 도중 전달될 수 있습니다.
 
+## 의존 관계 자동 검사
+
+[아키텍처 테스트](../tests/test_architecture.py)는 패키지 소스를 실행하지 않고 Python의 구문 트리에서
+`import`와 `from ... import ...`를 읽습니다. 저장소 루트에서 아래 명령으로 구조만 검사할 수 있습니다.
+
+```bash
+python -m pytest -q tests/test_architecture.py
+```
+
+| 변경할 때 | 지켜야 할 의존 방향 |
+| --- | --- |
+| 라이브러리 내부 코드 | 최상위 `moduagent`, `agent`, `composition`, `cli`를 거쳐 가져오지 않고 해당 모듈에서 직접 가져옵니다. |
+| 실행 엔진 추가 | 같은 엔진의 하위 모듈, `execution.base`, `execution.state`, `execution.registry`와 공통 헬퍼를 사용합니다. 다른 엔진의 구현에 의존하지 않습니다. |
+| 실행 상태와 이벤트 사용 | 런타임 밖에서는 `runtime.context`, `runtime.events`, `runtime.metadata`, `runtime.model_guard`를 사용합니다. 모델이나 도구 호출은 `ExecutionServices`에 요청합니다. |
+| 실행 서비스와 정책 변경 | 개별 서비스가 조정 코드나 서비스 조립 코드를 가져오지 않도록 합니다. 실행 주체, 위임, 오류 처리 정책도 개별 서비스 구현과 분리합니다. |
+
+예를 들어 `execution/experimental/engine.py`와 같은 새 엔진은 별도 허용 목록에 등록할 필요가 없습니다.
+여러 엔진이 공유하는 코드는 `execution/_model_turn.py`처럼 밑줄로 시작하는 공통 모듈로 분리합니다.
+
+패키지 전체에서 함수 밖의 명시적 import로 생기는 순환을 검사합니다.
+`execution`과 `runtime` 두 패키지 내부에서는 함수 안의 import까지 포함해 순환을 검사합니다.
+의존 방향 검사는 모든 패키지의 함수 안에도 적용합니다. 타입 검사 전용 `TYPE_CHECKING` 분기와
+동적으로 결정되는 import는 검사 대상에서 제외합니다.
+
+실패 메시지에는 파일과 줄 번호, 의존 방향 또는 순환 경로가 표시됩니다.
+예를 들어 `runtime/_services/models.py`에서 `RunCoordinator`를 가져오다 실패하면 필요한 실행 정보나
+콜백을 `RuntimeServices`에서 전달하도록 수정합니다.
+
 ## 회귀 테스트
 
 ```bash

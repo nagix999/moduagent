@@ -23,6 +23,8 @@ jobs:
           cache: pip
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e '.[dev]'
+      - name: Check module dependencies
+        run: python -m pytest -q tests/test_architecture.py
       - run: ruff check moduagent tests benchmarks examples
       - run: ruff format --check moduagent tests benchmarks examples
       - run: pytest -q
