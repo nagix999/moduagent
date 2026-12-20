@@ -357,7 +357,9 @@ def test_missing_codec_fields_cannot_overwrite_the_source_snapshot():
         del policy["_moduagent_output_replay"]
         old = replace(
             source,
-            common_state=replace(source.common_state, compatibility_policy_state=policy),
+            common_state=replace(
+                source.common_state, compatibility_policy_state=policy
+            ),
         )
         await store.save_snapshot(old)
         resumed = await agent.resume(first.run_id, session_id="s")

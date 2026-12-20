@@ -30,6 +30,8 @@ class EventBuffer:
     def drain_events(self) -> tuple[AgentEvent, ...]:
         """Return service-owned events waiting to enter the public stream."""
 
+        if not self._pending_events:
+            return ()
         pending_sequences = {event.sequence for event in self._pending_events}
         related_after = [
             event
@@ -55,14 +57,21 @@ class EventBuffer:
         self._pending_event_capacity.set()
         return events
 
-    async def wait_for_events(self) -> None:
-        """Wait until a service-owned event is ready for live streaming."""
+    async def wait_for_activity(self, pending: asyncio.Future[Any]) -> None:
+        """Wake on buffered events or completion without creating a waiter task."""
+        if self._pending_events or pending.done():
+            return
 
-        while not self._pending_events:
-            self._pending_event_signal.clear()
-            if self._pending_events:
-                return
-            await self._pending_event_signal.wait()
+        def wake(_: asyncio.Future[Any]) -> None:
+            self._pending_event_signal.set()
+
+        pending.add_done_callback(wake)
+        try:
+            while not self._pending_events and not pending.done():
+                self._pending_event_signal.clear()
+                await self._pending_event_signal.wait()
+        finally:
+            pending.remove_done_callback(wake)
 
     async def enqueue(self, event: AgentEvent) -> None:
         while len(self._pending_events) >= _MAX_PENDING_SERVICE_EVENTS:

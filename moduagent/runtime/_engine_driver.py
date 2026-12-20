@@ -31,7 +31,6 @@ async def drive_engine(
     iterator = aiter(emissions)
     outcome = None
     pending = asyncio.create_task(anext(iterator))
-    ready = None
     loop = asyncio.get_running_loop()
     expired = False
 
@@ -46,27 +45,15 @@ async def drive_engine(
     timer = loop.call_at(deadline, expire)
     try:
         while True:
-            for event in events.drain_events():
-                yield event
-
+            await events.wait_for_activity(pending)
             if expired or loop.time() >= deadline:
                 raise asyncio.TimeoutError
-            ready = asyncio.create_task(events.wait_for_events())
-            done, _ = await asyncio.wait(
-                (pending, ready),
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if ready not in done:
-                ready.cancel()
-                await asyncio.gather(ready, return_exceptions=True)
-            else:
-                await ready
-            ready = None
-            for event in events.drain_events():
-                yield event
-            if expired:
-                raise asyncio.TimeoutError
-            if not pending.done():
+            batch = events.drain_events()
+            if batch:
+                for event in batch:
+                    yield event
+                # More events may have arrived during a yield. Drain those
+                # before publishing the subsequent engine emission.
                 continue
 
             try:
@@ -102,11 +89,9 @@ async def drive_engine(
         timer.cancel()
         # Collect finished tasks too. The engine may have failed while the
         # consumer was suspended at a yield or while closing the stream.
-        tasks = [pending] if ready is None else [pending, ready]
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
         close = getattr(iterator, "aclose", None)
         if callable(close):
             with suppress(Exception):

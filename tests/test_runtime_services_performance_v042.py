@@ -40,3 +40,27 @@ def test_service_event_handoff_applies_bounded_backpressure() -> None:
         assert buffer._pending_events[0].data["delta"] == "overflow"
 
     asyncio.run(scenario())
+
+
+def test_activity_wakes_for_both_events_and_completion_without_a_waiter_task():
+    async def scenario():
+        buffer = EventBuffer()
+        pending = asyncio.get_running_loop().create_future()
+        event = AgentEvent(EventType.MODEL_DELTA, "run", {"delta": "first"})
+        current_tasks = asyncio.all_tasks()
+        for _ in range(3):
+            waiter = asyncio.create_task(buffer.wait_for_activity(pending))
+            await asyncio.sleep(0)
+            assert not waiter.done()
+            assert asyncio.all_tasks() - current_tasks == {waiter}
+            await buffer.enqueue(event)
+            await asyncio.wait_for(waiter, timeout=1)
+            assert buffer.drain_events() == (event,)
+        waiter = asyncio.create_task(buffer.wait_for_activity(pending))
+        await asyncio.sleep(0)
+        pending.set_result(None)
+        await asyncio.wait_for(waiter, timeout=1)
+        assert not buffer.drain_events()
+        await asyncio.wait_for(buffer.wait_for_activity(pending), timeout=1)
+
+    asyncio.run(scenario())

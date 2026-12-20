@@ -192,3 +192,41 @@ def test_engine_url_is_normalized_identically_at_composition_and_execution(examp
     agent.engine.configuration["route"] = "https://node.example.invalid/changed"
     with pytest.raises(ConfigurationError, match="configuration changed"):
         asyncio.run(agent.ask("one"))
+
+
+def test_deadline_stops_engine_while_stream_consumer_is_paused(example):
+    from moduagent import FinishReason, RunLimits
+    from moduagent.runtime.events import AgentEvent
+
+    async def scenario():
+        stopped = asyncio.Event()
+
+        class Paused(example["WordCountEngine"]):
+            async def execute(self, context, state, services):
+                try:
+                    await services.defer_event(
+                        context,
+                        AgentEvent(
+                            EventType.MODEL_DELTA,
+                            context.run.run_id,
+                            {"delta": "first"},
+                        ),
+                    )
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+                async for item in super().execute(context, state, services):
+                    yield item
+
+        registry = ExecutionRegistry()
+        registry.register("word-count", Paused)
+        agent = _agent(example, registry, limits=RunLimits(timeout_seconds=0.15))
+        stream = agent.stream("one", session_id="s")
+        event = await asyncio.wait_for(anext(stream), timeout=1)
+        assert event.type is EventType.MODEL_DELTA
+        await asyncio.wait_for(stopped.wait(), timeout=1)
+        remaining = [event async for event in stream]
+        assert [event.type for event in remaining] == [EventType.RUN_FAILED]
+        assert remaining[0].data["result"].finish_reason is FinishReason.TIMEOUT
+
+    asyncio.run(scenario())

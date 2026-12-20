@@ -470,7 +470,9 @@ class CodecBackedEngine(Generic[StateT]):
         # Standalone engines still write their initial state. RunLifecycle
         # writes it once, after initialize() has returned and set its marker.
         if getattr(services, "owns_initial_checkpoint", False) is not True:
-            await self._checkpoint(context, state, services, DurableBoundary.INITIALIZED)
+            await self._checkpoint(
+                context, state, services, DurableBoundary.INITIALIZED
+            )
 
     async def _checkpoint(
         self,
