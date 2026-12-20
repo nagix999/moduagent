@@ -366,3 +366,31 @@ def test_missing_codec_fields_cannot_overwrite_the_source_snapshot():
         assert await store.load_snapshot(first.run_id) == old
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("phase", ["begin", "decide"])
+def test_deadline_cancels_standard_policy(phase):
+    from moduagent import AgentConfig
+    from moduagent.decision.standard import StandardDecisionPolicy
+
+    async def scenario():
+        stopped = asyncio.Event()
+
+        async def stall(*args):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        policy = StandardDecisionPolicy()
+        setattr(policy, phase, stall)
+        agent = Agent(
+            config=AgentConfig("slow", "answer", limits=RunLimits(timeout_seconds=0.1)),
+            model=ScriptedModel("A"),
+            decision_policy=policy,
+        )
+        result = await asyncio.wait_for(agent.run("Q"), 1)
+        assert result.finish_reason is FinishReason.TIMEOUT
+        assert stopped.is_set()
+
+    asyncio.run(scenario())

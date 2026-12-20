@@ -136,3 +136,42 @@ def test_registered_engine_resumes_only_with_matching_configuration(example) -> 
         assert restored.output == "2"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("phase", ["initialize", "execute", "after_outcome"])
+def test_deadline_cancels_engine_and_releases_session(example, phase):
+    from moduagent import FinishReason, RunLimits
+
+    async def scenario():
+        stopped = asyncio.Event()
+
+        class Stuck(example["WordCountEngine"]):
+            async def stall(self):
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+
+            async def initialize(self, context, services):
+                if phase == "initialize" and not stopped.is_set():
+                    await self.stall()
+                return await super().initialize(context, services)
+
+            async def execute(self, context, state, services):
+                if phase == "execute" and not stopped.is_set():
+                    await self.stall()
+                async for item in super().execute(context, state, services):
+                    yield item
+                if phase == "after_outcome" and not stopped.is_set():
+                    await self.stall()
+
+        registry = ExecutionRegistry()
+        registry.register("word-count", Stuck)
+        agent = _agent(example, registry, limits=RunLimits(timeout_seconds=0.1))
+        first = await asyncio.wait_for(agent.run("one", session_id="s"), 1)
+        assert stopped.is_set()
+        assert first.finish_reason is FinishReason.TIMEOUT
+        assert first.error_summary["code"] == "run_timeout"
+        assert await agent.ask("one two", session_id="s") == "2"
+
+    asyncio.run(scenario())

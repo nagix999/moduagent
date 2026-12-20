@@ -346,7 +346,7 @@ class AgentRuntime(_RuntimeSupport):
                 yield pending
 
             context.status = RunStatus.RUNNING
-            await lifecycle.initialize()
+            await self._within(deadline, lifecycle.initialize)
 
             for pending in events.drain_events():
                 yield pending
@@ -355,6 +355,7 @@ class AgentRuntime(_RuntimeSupport):
                 self.engine.execute(engine_context, lifecycle.state, services),
                 events,
                 run_id=run_id,
+                deadline=deadline,
                 publish=self._dispatcher.publish_engine_event,
             )
             async with aclosing(driver):

@@ -18,6 +18,7 @@ async def drive_engine(
     events: EventBuffer,
     *,
     run_id: str,
+    deadline: float,
     publish: Callable[[AgentEvent], Awaitable[AgentEvent]],
 ) -> AsyncGenerator[AgentEvent | EngineOutcome, None]:
     """Publish ordered events, then return exactly one validated outcome.
@@ -31,11 +32,25 @@ async def drive_engine(
     outcome = None
     pending = asyncio.create_task(anext(iterator))
     ready = None
+    loop = asyncio.get_running_loop()
+    expired = False
+
+    def expire() -> None:
+        # The consumer can be paused at a yield while the engine is running.
+        # Cancel only our pending read, never the consumer's task.
+        nonlocal expired
+        expired = True
+        if not pending.done():
+            pending.cancel()
+
+    timer = loop.call_at(deadline, expire)
     try:
         while True:
             for event in events.drain_events():
                 yield event
 
+            if expired or loop.time() >= deadline:
+                raise asyncio.TimeoutError
             ready = asyncio.create_task(events.wait_for_events())
             done, _ = await asyncio.wait(
                 (pending, ready),
@@ -49,6 +64,8 @@ async def drive_engine(
             ready = None
             for event in events.drain_events():
                 yield event
+            if expired:
+                raise asyncio.TimeoutError
             if not pending.done():
                 continue
 
@@ -78,8 +95,11 @@ async def drive_engine(
                 yield await publish(emission.event)
                 for event in events.drain_after_events():
                     yield event
+            if expired or loop.time() >= deadline:
+                raise asyncio.TimeoutError
             pending = asyncio.create_task(anext(iterator))
     finally:
+        timer.cancel()
         # Collect finished tasks too. The engine may have failed while the
         # consumer was suspended at a yield or while closing the stream.
         tasks = [pending] if ready is None else [pending, ready]
