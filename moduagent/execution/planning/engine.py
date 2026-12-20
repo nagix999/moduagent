@@ -17,6 +17,7 @@ from moduagent.decision.planning import (
 from moduagent.execution._finalization import FinalAnswer, finalize_staged
 from moduagent.execution._model_turn import model_turn
 from moduagent.execution.base import (
+    _check_policy_adapter,
     CodecBackedEngine,
     DurableBoundary,
     EngineContext,
@@ -143,6 +144,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
 
     engine_id = "plan"
     state_version = 1
+    retain_terminal_checkpoint = True
 
     def __init__(
         self,
@@ -150,8 +152,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
         *,
         recovery_controller: ToolRecoveryController | None = None,
     ) -> None:
-        if not isinstance(policy, PlanPolicyAdapter):
-            raise TypeError("policy must implement PlanPolicyAdapter")
+        _check_policy_adapter(policy, PlanPolicyAdapter)
         if recovery_controller is not None and not isinstance(
             recovery_controller,
             ToolRecoveryController,

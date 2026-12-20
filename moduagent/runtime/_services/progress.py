@@ -71,6 +71,7 @@ async def reserve_execution_group_budget(
 class RunProgress:
     """Track model attempts, tool progress and the durable no-progress state."""
 
+    main_model_only: bool = False
     _model_guard: NoProgressCircuitBreaker | None = None
 
     def bind(self, context: EngineContext) -> None:
@@ -187,6 +188,10 @@ class RunProgress:
         Tool arguments or results.
         """
 
+        # The legacy direct runtime compares consecutive model decisions,
+        # even when a tool returned successfully between them.
+        if self.main_model_only:
+            return False
         successful = [
             {
                 "tool_name": call.name,

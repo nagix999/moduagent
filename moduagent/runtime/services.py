@@ -39,18 +39,18 @@ from moduagent.tools import (
 )
 
 if TYPE_CHECKING:
-    from moduagent.runtime.coordinator import RunCoordinator
+    from moduagent.runtime.coordinator import AgentRuntime
 
 
 @dataclass(slots=True, repr=False)
 class RuntimeServices:
     """One run's service graph. Engines only need the ExecutionServices protocol."""
 
-    runtime: InitVar[RunCoordinator]
+    runtime: InitVar[AgentRuntime]
     deadline: float
     _bound_context: EngineContext | None = field(default=None, init=False)
     _remaining: Callable[[], float] = field(init=False)
-    progress: RunProgress = field(default_factory=RunProgress, init=False)
+    progress: RunProgress = field(init=False)
     events: ServiceEvents = field(init=False)
     memory: MemoryService = field(init=False)
     persistence: PersistenceService = field(init=False)
@@ -58,7 +58,8 @@ class RuntimeServices:
     tools: ToolService = field(init=False)
     finalization: FinalizationService = field(init=False)
 
-    def __post_init__(self, runtime: RunCoordinator) -> None:
+    def __post_init__(self, runtime: AgentRuntime) -> None:
+        self.progress = RunProgress(main_model_only=runtime._legacy_direct)
         self._remaining = partial(runtime._remaining, self.deadline)
         self.events = ServiceEvents(runtime._dispatcher, EventBuffer())
         failures = FailureRecorder(runtime.diagnostic_reporter)
@@ -117,7 +118,8 @@ class RuntimeServices:
             raise ExecutionInvariantError("RuntimeServices cannot be rebound")
         self._bound_context = context
         self.progress.bind(context)
-        context.run.model_gateway = self
+        if not self.progress.main_model_only:
+            context.run.model_gateway = self
 
     def restore_engine_snapshot(self, snapshot: EngineSnapshot) -> None:
         """Restore the last durable Engine envelope for write-ahead updates."""

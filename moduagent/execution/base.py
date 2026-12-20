@@ -30,6 +30,22 @@ except ImportError:  # pragma: no cover - exercised only during staggered upgrad
 StateT = TypeVar("StateT")
 
 
+def _check_policy_adapter(policy: object, protocol: type) -> None:
+    """Accept legacy proxies that forward a method-only policy protocol."""
+    if isinstance(policy, protocol):
+        return
+    # Python 3.12+ checks runtime protocols using static attribute lookup.
+    # A proxy may provide all required methods through __getattr__ instead.
+    methods = [
+        name
+        for name, member in vars(protocol).items()
+        if not name.startswith("_") and callable(member)
+    ]
+    valid = all(callable(getattr(policy, name, None)) for name in methods)
+    if not methods or not valid:
+        raise TypeError(f"policy must implement {protocol.__name__}")
+
+
 class DurableBoundary(str, Enum):
     """Stable points at which an Engine requests a durable snapshot."""
 

@@ -25,9 +25,8 @@ from moduagent.errors import CapabilityError, ConfigurationError
 from moduagent.execution import (
     EngineStateCodec,
     ExecutionEngine,
-    PlanExecutionEngine,
-    StandardExecutionEngine,
 )
+from moduagent.execution.registry import BUILTIN_ENGINE_IDS
 from moduagent.memory import (
     ConversationMemoryPolicy,
     FullConversationMemoryPolicy,
@@ -587,13 +586,6 @@ def compose_agent(
         },
         compatibility_metadata=compatibility,
     )
-    engine = execution_engine
-    if engine is None:
-        engine = (
-            PlanExecutionEngine(policy)
-            if resolved_profile.kind == "plan"
-            else StandardExecutionEngine(policy)
-        )
     runtime = RunCoordinator(
         config=config,
         model=model,
@@ -606,15 +598,10 @@ def compose_agent(
         checkpoint_store=checkpoint_store,
         conversation_memory_policy=memory_policy,
         skill_runtime=skill_runtime,
-        engine=engine,
+        engine=execution_engine,
         resolved_spec={
             **resolved_profile.to_dict(),
             "execution_profile": resolved_profile.to_dict(),
-            # Compatibility retention is an explicit lifecycle policy; the
-            # Coordinator never interprets Plan state or phase values.
-            "retain_terminal_checkpoint": (
-                resolved_profile.kind == "plan" or engine.retain_terminal_checkpoint
-            ),
         },
     )
     # Runtime owns persistence, but the immutable fingerprint is attached to
@@ -623,7 +610,7 @@ def compose_agent(
     return ResolvedAgentComposition(
         spec=spec,
         runtime=runtime,
-        engine=engine,
+        engine=runtime.engine,
         decision_policy=policy,
         tool_registry=tool_registry,
         tool_executor=tool_executor,
@@ -725,7 +712,7 @@ def _validate_custom_engine(engine: ExecutionEngine[Any]) -> None:
         raise TypeError("execution_engine must implement ExecutionEngine")
     if not isinstance(engine.engine_id, str) or not engine.engine_id.strip():
         raise ConfigurationError("custom execution engine_id cannot be empty")
-    if engine.engine_id in {"standard", "plan"}:
+    if engine.engine_id in BUILTIN_ENGINE_IDS:
         raise ConfigurationError(
             f"custom execution engine_id {engine.engine_id!r} is reserved"
         )

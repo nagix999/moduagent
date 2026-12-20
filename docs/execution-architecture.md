@@ -10,11 +10,39 @@
 | 모델 공급자 추가 | [ModelClient](../moduagent/models/base.py) 규약에 맞춰 어댑터를 구현하고 `Agent.create(model=...)`로 주입 | 스트림과 일반 요청이 같은 후보의 본문, 도구 호출, 종료 사유를 반환하는지 |
 | 도구 추가 | 함수에 `@tool`을 적용하고 `tools=[...]`에 등록 | 인자 검증, 실패 처리, 외부 작업의 중복 실행 여부 |
 | 응답 형식 변경 | `output=`에 Pydantic 모델 또는 `OutputCodec` 전달 | 검증 실패 시 잘못된 응답이 대화 기록에 남지 않는지 |
-| 새로운 실행 방식 | `ExecutionEngine`과 상태 코덱을 구현하고 `Agent(config=..., model=..., execution_engine=...)`으로 주입 | 중단한 상태를 복원할 수 있고 실행당 결과가 하나인지 |
+| 새로운 실행 방식 | `ExecutionEngine`과 상태 코덱을 구현하고 [앱의 레지스트리에 등록](#실행-엔진-등록)하거나 `Agent(..., execution_engine=...)`으로 주입 | 중단한 상태를 복원할 수 있고 실행당 결과가 하나인지 |
 | 저장소 추가 | `checkpoint_store=`에 `CheckpointStore` 구현체 전달. 스냅샷을 직접 저장하려면 `SnapshotStore`도 구현 | 저장이 끝난 뒤 성공을 반환하고 재시작 시 같은 상태를 읽는지 |
 
 이 확장에는 코디네이터에 공급자 이름이나 도구 이름에 따른 분기를 추가할 필요가 없습니다.
 새 엔진의 상태 형식을 바꿀 때는 버전과 이전 상태의 복원 방법도 함께 결정합니다.
+
+## 실행 엔진 등록
+
+같은 앱에서 여러 실행 방식을 이름으로 선택하려면 [ExecutionRegistry](../moduagent/execution/registry.py)에
+엔진을 만드는 함수를 등록합니다. 엔진 클래스의 생성자에 인자가 필요 없다면 클래스 자체를 넘길 수 있습니다.
+
+```python
+from moduagent import Agent, ExecutionRegistry
+from examples.registered_execution import OfflineModel, WordCountEngine
+
+engines = ExecutionRegistry()
+engines.register("word-count", WordCountEngine)
+agent = Agent.create(
+    model=OfflineModel(),
+    instructions="Count whitespace-separated words.",
+    execution="word-count",
+    execution_registry=engines,
+)
+```
+
+저장소 루트에서 `python -m examples.registered_execution`을 실행하면 [예제](../examples/registered_execution.py)가
+`one two three`의 단어 수인 `3`을 출력합니다. 외부 모델 서버나 API 키는 필요하지 않습니다.
+
+- 등록 범위는 해당 레지스트리입니다. `standard`와 `plan`은 내장 엔진용이며 같은 이름을 두 번 등록할 수 없습니다.
+- 등록한 함수는 에이전트 생성 시 호출됩니다. 에이전트마다 새 엔진을 반환하고 실행별 상태는 `initialize`에서 만드세요.
+- 등록 이름은 엔진과 코덱의 `engine_id`와 같아야 합니다. 엔진을 직접 주입할 때와 같은 경로에서 코덱 버전과 모델 기능을 검사합니다.
+- 결과에 영향을 주는 설정은 `configuration`에 선언하세요. 새 프로세스에서 재개할 때도 같은 엔진을 등록해야 합니다.
+  설정이 달라져 에이전트 지문이 바뀌면 기존 체크포인트를 덮어쓰지 않고 재개를 거부합니다.
 
 ## 실행 구조
 
@@ -23,9 +51,12 @@
 
 ```mermaid
 flowchart TD
-    A[Agent] --> C[RunCoordinator]
-    C --> L[RunLifecycle]
-    C --> D[drive_engine]
+    A["Agent.create"] -->|이름으로 조회| R[ExecutionRegistry]
+    A --> C[RunCoordinator]
+    C --> B[공통 실행 루프]
+    T[AgentRuntime 직접 생성] --> B
+    B --> L[RunLifecycle]
+    B --> D[drive_engine]
     L -->|초기화 또는 복원| E[ExecutionEngine]
     D -->|실행| E
     E --> S[RuntimeServices]
@@ -33,13 +64,18 @@ flowchart TD
     H -.-> X[EventDispatcher]
     H -.-> Q[EventBuffer]
     Q -.-> D
-    C -.->|종료 이벤트| X
+    B -.->|종료 이벤트| X
 ```
 
 [RunLifecycle](../moduagent/runtime/_lifecycle.py)은 엔진의 초기화, 상태 복원과 중단 시 저장을 관리합니다.
 저장된 실행을 복원하는 중에 호환성 검사나 디코딩이 실패하면 이전 체크포인트를 덮어쓰지 않습니다.
 [drive_engine](../moduagent/runtime/_engine_driver.py)은 엔진 출력과 대기 중인 이벤트를 처리하고
 실행 결과가 정확히 하나인지 검사합니다. 코디네이터가 실행 종료 이벤트를 발행합니다.
+
+기존 `AgentRuntime` 직접 생성과 `Agent`를 통한 실행은 [같은 루프](../moduagent/runtime/coordinator.py)를 사용합니다.
+[공통 런타임 코드](../moduagent/runtime/_support.py)가 세션별 잠금, 공개 스트림 필터링, 대화 저장을 담당합니다.
+직접 생성 시에는 기존과 같이 주 모델 호출만 한도에 포함하며, 도구 성공만으로 연속된 모델 결정의 반복 횟수를 초기화하지 않습니다.
+`Agent`와 `RunCoordinator`는 보조 모델도 한도에 포함하고 새로운 도구 결과를 진행으로 인정합니다.
 
 ## 공통 동작을 바꿀 때
 
@@ -102,6 +138,7 @@ flowchart TD
 ## 회귀 테스트
 
 ```bash
+python -m pytest -q tests/test_execution_registry.py tests/test_direct_runtime.py
 python -m pytest -q tests/test_runtime_service_boundaries.py tests/test_response_lifecycle.py tests/test_coordinator_v04.py tests/test_models.py
 ```
 

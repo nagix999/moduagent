@@ -7,7 +7,7 @@ import inspect
 import json
 import re
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -32,8 +32,7 @@ from moduagent.errors import (
     ToolRecoveryError,
     ToolValidationError,
 )
-from moduagent.execution.base import EngineContext, EngineOutcome, ExecutionEngine
-from moduagent.execution.standard import StandardExecutionEngine
+from moduagent.execution.base import EngineContext, EngineOutcome
 from moduagent.delegation.budget import BudgetExceeded
 from moduagent.messages import FinishReason, Message
 from moduagent.memory import (
@@ -48,9 +47,9 @@ from moduagent.models import (
 from moduagent.persistence import RunCheckpoint, RunSnapshot
 from moduagent.persistence.snapshot import identity_scope_digest
 from moduagent.runtime._engine_driver import drive_engine
-from moduagent.runtime._event_dispatcher import EventDispatcher
 from moduagent.runtime._lifecycle import RunLifecycle
 from moduagent.runtime._services.memory import normalize_skill_resource_messages
+from moduagent.runtime._support import _RuntimeSupport
 from moduagent.runtime.context import (
     AgentResult,
     RunContext,
@@ -64,7 +63,6 @@ from moduagent.runtime.model_guard import (
     ModelNoProgressError,
     ModelTurnBudgetExceeded,
 )
-from moduagent.runtime.runtime import AgentRuntime
 from moduagent.runtime.services import RuntimeServices
 
 
@@ -298,38 +296,18 @@ def _redact_descriptor(value: Any, *, key: str = "") -> Any:
     return value
 
 
-class RunCoordinator(AgentRuntime):
-    """Engine-neutral owner of one Agent run's common lifecycle.
+class _UnsafeResume(StateMigrationError):
+    """A known, public checkpoint safety status."""
 
-    ``AgentRuntime`` remains the 0.3 compatibility base and supplies the
-    established Memory, Skill, persistence, trace and result adapters.
-    Execution phases and transition rules live exclusively in the injected
-    :class:`ExecutionEngine`.
+
+class AgentRuntime(_RuntimeSupport):
+    """Run the shared execution loop with the legacy main-model guard scope.
+
+    Direct construction keeps auxiliary clients outside the main model budget.
+    Use Agent or RunCoordinator to guard all model clients in the same run.
     """
 
-    def __init__(
-        self,
-        *,
-        engine: ExecutionEngine[Any] | None = None,
-        resolved_spec: Mapping[str, Any] | None = None,
-        **runtime_options: Any,
-    ) -> None:
-        super().__init__(**runtime_options)
-        resolved_engine: ExecutionEngine[Any] = (
-            StandardExecutionEngine(self.decision_policy) if engine is None else engine
-        )
-        if not isinstance(resolved_engine, ExecutionEngine):
-            raise TypeError("engine must implement ExecutionEngine")
-        self.engine = resolved_engine
-        spec = dict(resolved_spec or {})
-        configured_engine = spec.get("engine_id")
-        if configured_engine not in (None, resolved_engine.engine_id):
-            raise ValueError("resolved_spec engine_id does not match engine")
-        spec["engine_id"] = resolved_engine.engine_id
-        spec.setdefault("state_version", resolved_engine.state_version)
-        self.resolved_spec = spec
-
-        self._dispatcher = EventDispatcher(self.event_sink)
+    _legacy_direct = True
 
     async def _resolve_trusted_identity(
         self,
@@ -569,7 +547,7 @@ class RunCoordinator(AgentRuntime):
         request: RunRequest,
         *,
         stream_model: bool,
-    ) -> AsyncIterator[AgentEvent]:
+    ) -> AsyncGenerator[AgentEvent, None]:
         if not isinstance(request, RunRequest):
             raise TypeError("request must be a RunRequest")
         self._validate_engine_descriptor()
@@ -741,7 +719,7 @@ class RunCoordinator(AgentRuntime):
 
         self._dispatcher.open_run(context, publisher)
         try:
-            started = await self._publish(
+            started = await self._dispatcher.publish(
                 AgentEvent(
                     EventType.RUN_STARTED,
                     run_id,
@@ -769,7 +747,7 @@ class RunCoordinator(AgentRuntime):
             lifecycle.prepare()
 
             if resumed_snapshot is not None:
-                loaded = await self._publish(
+                loaded = await self._dispatcher.publish(
                     AgentEvent(
                         EventType.CHECKPOINT_LOADED,
                         run_id,
@@ -964,10 +942,10 @@ class RunCoordinator(AgentRuntime):
             "resumable",
             "terminal",
         }:
-            raise StateMigrationError(
-                "checkpoint is not safely resumable: "
-                f"{snapshot.common_state.resume_safety}"
-            )
+            safety = snapshot.common_state.resume_safety
+            if safety in {"not_resumable", "manual_required"}:
+                raise _UnsafeResume(f"checkpoint is not safely resumable: {safety}")
+            raise StateMigrationError("unknown checkpoint resume safety")
         current_fingerprint = self._agent_fingerprint()
         if (
             snapshot.agent_fingerprint != "legacy-unbound"
@@ -1208,7 +1186,7 @@ class RunCoordinator(AgentRuntime):
             ):
                 continue
             if key == "validation_failure":
-                safe_validation = RunCoordinator._project_validation_failure(value)
+                safe_validation = AgentRuntime._project_validation_failure(value)
                 if safe_validation is not None:
                     projected[key] = safe_validation
                 continue
@@ -1374,13 +1352,15 @@ class RunCoordinator(AgentRuntime):
             isinstance(request, RunRequest) and request.delegation_context is not None
         )
 
-    @staticmethod
-    def _public_error(error: Exception) -> str:
+    @classmethod
+    def _public_error(cls, error: Exception) -> str:
         """Project an exception to the terminal result without raw provider data."""
 
         if isinstance(error, asyncio.TimeoutError):
             return "run timed out"
         if isinstance(error, StateMigrationError):
+            if cls._legacy_direct and isinstance(error, _UnsafeResume):
+                return str(error)
             return "checkpoint state migration failed"
         if isinstance(error, CheckpointNotFoundError):
             return "checkpoint not found"
@@ -1932,10 +1912,11 @@ class RunCoordinator(AgentRuntime):
             "depth": depth,
         }
 
-    async def _publish(self, event: AgentEvent) -> AgentEvent:
-        """Compatibility hook for events from inherited runtime helpers."""
 
-        return await self._dispatcher.publish(event)
+class RunCoordinator(AgentRuntime):
+    """Guard all model clients and track successful tool progress per run."""
+
+    _legacy_direct = False
 
 
-__all__ = ["RunCoordinator"]
+__all__ = ["AgentRuntime", "RunCoordinator"]

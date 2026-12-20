@@ -12,6 +12,7 @@ from moduagent.errors import ModuAgentError
 from moduagent.execution._finalization import FinalAnswer, finalize_staged
 from moduagent.execution._model_turn import ModelTurn, model_turn, validated_deltas
 from moduagent.execution.base import (
+    _check_policy_adapter,
     CodecBackedEngine,
     DurableBoundary,
     EngineContext,
@@ -209,8 +210,7 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
     state_version = 1
 
     def __init__(self, policy: StandardPolicyAdapter) -> None:
-        if not isinstance(policy, StandardPolicyAdapter):
-            raise TypeError("policy must implement StandardPolicyAdapter")
+        _check_policy_adapter(policy, StandardPolicyAdapter)
         self.policy = policy
         self.state_codec = StandardStateCodec()
 
