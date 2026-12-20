@@ -1,0 +1,66 @@
+"""Persist only the normalized response fields a deterministic codec needs."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from moduagent.errors import StateMigrationError
+from moduagent.messages import Message, Usage
+from moduagent.models import ModelResponse
+from moduagent.output.codecs import (
+    OutputCodec,
+    PydanticOutputCodec,
+    StepResultCodec,
+    TextOutputCodec,
+)
+
+REPLAY_KEY = "_moduagent_output_replay"
+_SUPPORTED = ("finish_reason", "token_counts")
+
+
+def replay_fields(codec: OutputCodec) -> tuple[str, ...] | None:
+    """Unknown codecs, including subclasses overriding decode, must opt in."""
+    if type(codec) in (TextOutputCodec, PydanticOutputCodec, StepResultCodec):
+        return ()
+    fields = getattr(codec, "replay_fields", None)
+    if not isinstance(fields, tuple) or any(k not in _SUPPORTED for k in fields):
+        return None
+    return tuple(key for key in _SUPPORTED if key in fields)
+
+
+def capture_fields(
+    response: ModelResponse, fields: tuple[str, ...]
+) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    if "finish_reason" in fields:
+        extra["finish_reason"] = response.finish_reason
+    if "token_counts" in fields:
+        usage = response.usage
+        extra["token_counts"] = [
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.total_tokens,
+        ]
+    return extra
+
+
+def restore_response(
+    content: str, fields: tuple[str, ...] | None, extra: Any
+) -> ModelResponse:
+    """Refuse to guess missing fields in old or incompatible snapshots."""
+    if fields is None or not isinstance(extra, Mapping) or set(extra) != set(fields):
+        raise StateMigrationError("checkpoint cannot restore the output codec inputs")
+    reason = extra.get("finish_reason")
+    if reason is not None and not isinstance(reason, str):
+        raise StateMigrationError("invalid output finish reason")
+    counts = extra.get("token_counts", (0, 0, 0))
+    if (
+        not isinstance(counts, (tuple, list))
+        or len(counts) != 3
+        or any(type(n) is not int or n < 0 for n in counts)
+    ):
+        raise StateMigrationError("invalid output token counts")
+    return ModelResponse(
+        Message.assistant(content), usage=Usage(*counts), finish_reason=reason
+    )

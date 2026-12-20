@@ -12,8 +12,29 @@ from moduagent.execution.base import (
     ExecutionServices,
     FinalizationResult,
 )
-from moduagent.messages import Message
 from moduagent.models import ModelRequest, ModelResponse
+from moduagent.output.replay import REPLAY_KEY, capture_fields, restore_response
+
+
+def record_answer(context: EngineContext, response: ModelResponse) -> None:
+    """Use the same replay contract at the direct and staged write barriers."""
+    fields = context.output_replay_fields
+    run = context.run
+    run.policy_state.pop(REPLAY_KEY, None)
+    if fields is None or response.message.content is None:
+        run.metadata["_moduagent_resume_safety"] = "manual_required"
+        return
+    if fields:
+        run.policy_state[REPLAY_KEY] = capture_fields(response, fields)
+    run.metadata["_moduagent_resume_safety"] = "resumable"
+
+
+def replay_answer(context: EngineContext, content: str) -> ModelResponse:
+    return restore_response(
+        content,
+        context.output_replay_fields,
+        context.run.policy_state.get(REPLAY_KEY, {}),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,10 +69,11 @@ async def finalize_staged(
         await save(DurableBoundary.FINALIZATION_STARTED, answer)
         request = await prepare()
         result = await services.finalize(context, request, phase="finalize")
+        record_answer(context, result.response)
         answer = FinalAnswer(result.content)
         await save(DurableBoundary.FINALIZATION_RESPONSE, answer)
     else:
-        response = ModelResponse(Message.assistant(answer.content))
+        response = replay_answer(context, answer.content)
         result = FinalizationResult(
             response=response,
             output=services.decode_output(context, response),

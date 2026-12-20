@@ -22,6 +22,7 @@ from moduagent.errors import (
 from moduagent.execution.base import EngineContext, EngineOutcome
 from moduagent.messages import FinishReason, Message
 from moduagent.models import ModelCapabilities
+from moduagent.output.replay import replay_fields
 from moduagent.persistence import RunCheckpoint, RunSnapshot
 from moduagent.runtime._delegation import (
     bind_delegation,
@@ -311,6 +312,7 @@ class AgentRuntime(_RuntimeSupport):
                 stream_model=stream_model,
                 resolved_spec=self._engine_spec(identity),
                 model_capabilities=self._model_capabilities(),
+                output_replay_fields=replay_fields(self.output_codec),
             )
             lifecycle.bind(engine_context)
             if setup_error is not None:

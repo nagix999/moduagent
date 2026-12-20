@@ -131,6 +131,8 @@ class EngineContext:
     stream_model: bool = False
     resolved_spec: Mapping[str, Any] = field(default_factory=dict)
     model_capabilities: ModelCapabilities = field(default_factory=ModelCapabilities)
+    # Direct EngineContext users historically decode from text alone.
+    output_replay_fields: tuple[str, ...] | None = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.run, RunContext):

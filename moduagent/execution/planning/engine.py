@@ -14,7 +14,11 @@ from moduagent.decision.planning import (
     _STEP_VALIDATION_CODES,
     _STEP_VALIDATION_LOCATIONS,
 )
-from moduagent.execution._finalization import FinalAnswer, finalize_staged
+from moduagent.execution._finalization import (
+    FinalAnswer,
+    finalize_staged,
+    replay_answer,
+)
 from moduagent.execution._model_turn import model_turn
 from moduagent.execution.base import (
     _check_policy_adapter,
@@ -243,7 +247,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 content = state.finalization.response
                 if content is None:
                     raise RuntimeError("DONE Plan state has no final response")
-                response = ModelResponse(Message.assistant(content))
+                response = replay_answer(context, content)
                 yield EngineEmission(
                     outcome=self._outcome(
                         state,

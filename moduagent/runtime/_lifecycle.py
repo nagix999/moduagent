@@ -13,6 +13,8 @@ from moduagent.execution.base import (
     EngineSnapshot,
     ExecutionEngine,
 )
+from moduagent.execution._finalization import replay_answer
+from moduagent.execution.registry import BUILTIN_ENGINE_IDS
 from moduagent.messages import MessageRole
 from moduagent.persistence import RunSnapshot
 from moduagent.runtime.context import RunContext
@@ -46,6 +48,13 @@ class RunLifecycle:
         if self.resumed is None:
             self.run.policy_state.setdefault(_ENGINE_INITIALIZED_POLICY_KEY, False)
         else:
+            # Check legacy answers before allowing cleanup to overwrite the
+            # source snapshot or running any auxiliary models.
+            answer = self.resumed.finalization_markers.response
+            if answer is not None and self.engine.engine_id in BUILTIN_ENGINE_IDS:
+                if self.context is None:
+                    raise ExecutionInvariantError("engine context has not been bound")
+                replay_answer(self.context, answer)
             self.services.restore_engine_snapshot(self.resumed.engine)
 
     async def initialize(self) -> None:

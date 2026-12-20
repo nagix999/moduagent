@@ -236,3 +236,133 @@ def test_deadline_cancels_pending_identity_provider() -> None:
         assert not model.requests
 
     asyncio.run(scenario())
+
+
+class ResponseCodec:
+    replay_fields = ("finish_reason", "token_counts")
+
+    def schema(self):
+        return None
+
+    def decode(self, response):
+        return (
+            response.message.content,
+            response.finish_reason,
+            response.usage.input_tokens,
+            response.usage.output_tokens,
+            response.usage.total_tokens,
+        )
+
+
+class RecordingStore(InMemoryCheckpointStore):
+    def __init__(self):
+        super().__init__()
+        self.answers = []
+
+    async def save_snapshot(self, snapshot):
+        await super().save_snapshot(snapshot)
+        if snapshot.finalization_markers.response is not None:
+            self.answers.append(snapshot)
+
+
+class DetailedModel(ScriptedModel):
+    async def complete(self, request):
+        response = await super().complete(request)
+        return ModelResponse(
+            response.message,
+            usage={"input_tokens": 7, "output_tokens": 2},
+            finish_reason="stop",
+            provider_metadata={"extra": "must-not-copy"},
+        )
+
+
+@pytest.mark.parametrize("mode", ["structured_only", "always"])
+def test_codec_replays_exact_response_at_every_answer_checkpoint(mode):
+    async def scenario():
+        store = RecordingStore()
+        model = DetailedModel("A", "A")
+        history = InMemoryConversationStore()
+
+        def create():
+            return Agent.create(
+                model=model,
+                instructions="answer",
+                output=ResponseCodec(),
+                finalization_mode=mode,
+                checkpoint_store=store,
+                conversation_store=history,
+            )
+
+        first = await create().run("Q", session_id="s")
+        assert first.output == ("A", "stop", 7, 2, 9)
+        snapshots = tuple(store.answers)
+        assert len(snapshots) == (3 if mode == "always" else 1)
+        calls = len(model.requests)
+        for snapshot in snapshots:
+            assert "must-not-copy" not in str(snapshot.to_dict())
+            assert snapshot.common_state.resume_safety == "resumable"
+            await store.save_snapshot(type(snapshot).from_dict(snapshot.to_dict()))
+            resumed = await create().resume(first.run_id, session_id="s")
+            assert resumed.output == first.output
+            assert len(model.requests) == calls
+        assert [m.content for m in await history.load("s")] == ["Q", "A"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["structured_only", "always"])
+@pytest.mark.parametrize("fields", [None, ("provider_metadata",)])
+def test_undeclared_or_unsupported_output_requires_manual_recovery(mode, fields):
+    class OpaqueCodec(ResponseCodec):
+        replay_fields = fields
+
+    async def scenario():
+        store = RecordingStore()
+        model = DetailedModel("A", "A")
+        agent = Agent.create(
+            model=model,
+            instructions="answer",
+            output=OpaqueCodec(),
+            finalization_mode=mode,
+            checkpoint_store=store,
+        )
+        first = await agent.run("Q", session_id="s")
+        assert first.output == ("A", "stop", 7, 2, 9)
+        assert store.answers
+        for snapshot in tuple(store.answers):
+            assert snapshot.common_state.resume_safety == "manual_required"
+            await store.save_snapshot(snapshot)
+            resumed = await agent.resume(first.run_id, session_id="s")
+            assert resumed.finish_reason is FinishReason.ERROR
+            assert not resumed.error_summary["resumable"]
+        assert len(model.requests) == (2 if mode == "always" else 1)
+
+    asyncio.run(scenario())
+
+
+def test_missing_codec_fields_cannot_overwrite_the_source_snapshot():
+    from dataclasses import replace
+
+    async def scenario():
+        store = RecordingStore()
+        agent = Agent.create(
+            model=DetailedModel("A"),
+            instructions="answer",
+            output=ResponseCodec(),
+            checkpoint_store=store,
+        )
+        first = await agent.run("Q", session_id="s")
+        source = store.answers[0]
+        policy = dict(source.common_state.compatibility_policy_state)
+        del policy["_moduagent_output_replay"]
+        old = replace(
+            source,
+            common_state=replace(source.common_state, compatibility_policy_state=policy),
+        )
+        await store.save_snapshot(old)
+        resumed = await agent.resume(first.run_id, session_id="s")
+        assert resumed.finish_reason is FinishReason.ERROR
+        assert not resumed.error_summary["resumable"]
+        assert await store.load_snapshot(first.run_id) == old
+
+    asyncio.run(scenario())

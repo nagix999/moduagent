@@ -9,7 +9,12 @@ from typing import Any, Protocol, runtime_checkable
 
 from moduagent.decision import DecisionKind, ExecutionDecision
 from moduagent.errors import ModuAgentError
-from moduagent.execution._finalization import FinalAnswer, finalize_staged
+from moduagent.execution._finalization import (
+    FinalAnswer,
+    finalize_staged,
+    record_answer,
+    replay_answer,
+)
 from moduagent.execution._model_turn import ModelTurn, model_turn, validated_deltas
 from moduagent.execution.base import (
     _check_policy_adapter,
@@ -308,7 +313,7 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
         if state.phase is StandardExecutionPhase.DONE:
             if state.finalization_response is None:
                 raise RuntimeError("DONE Standard state has no final response")
-            response = ModelResponse(Message.assistant(state.finalization_response))
+            response = replay_answer(context, state.finalization_response)
             yield EngineEmission(
                 outcome=EngineOutcome(
                     FinishReason.COMPLETED,
@@ -623,9 +628,7 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             self._promote_public_response(context.run, message)
         state.phase = StandardExecutionPhase.DONE
         state.finalization_response = content
-        context.run.metadata["_moduagent_resume_safety"] = (
-            "resumable" if content is not None else "manual_required"
-        )
+        record_answer(context, response)
         # The DONE snapshot contains the exact pending conversation batch.
         # Replay can append_once with the original key without another turn.
         await self._checkpoint(
@@ -754,7 +757,6 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                 state.finalization_count += 1
             if answer.content is not None:
                 state.finalization_response = answer.content
-                context.run.metadata["_moduagent_resume_safety"] = "resumable"
             state.finalization_persisted = answer.persisted
             state.finalization_emitted = answer.emitted
             if answer.emitted:
