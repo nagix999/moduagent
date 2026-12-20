@@ -31,8 +31,7 @@ def normalize_skill_resource_messages(context: RunContext) -> None:
         ) or (
             message.role is MessageRole.ASSISTANT
             and any(
-                call.name in SKILL_RESOURCE_TOOL_NAMES
-                for call in message.tool_calls
+                call.name in SKILL_RESOURCE_TOOL_NAMES for call in message.tool_calls
             )
         )
         if not ephemeral:
@@ -51,9 +50,7 @@ def normalize_skill_resource_messages(context: RunContext) -> None:
         return
     context.messages[:] = normalized
     context.new_messages[:] = [
-        message
-        for message in context.new_messages
-        if id(message) not in replacements
+        message for message in context.new_messages if id(message) not in replacements
     ]
 
 
