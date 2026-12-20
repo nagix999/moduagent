@@ -37,9 +37,7 @@ class CountCodec:
             raise ValueError("invalid word count")
         return count
 
-    def migrate(
-        self, from_version: int, payload: Mapping[str, Any]
-    ) -> dict[str, int]:
+    def migrate(self, from_version: int, payload: Mapping[str, Any]) -> dict[str, int]:
         raise ValueError(f"unsupported word-count state version {from_version}")
 
 
