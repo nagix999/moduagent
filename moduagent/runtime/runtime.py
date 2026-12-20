@@ -3358,7 +3358,8 @@ class AgentRuntime:
             pass
 
     async def _within(self, deadline: float, factory: Callable[[], Awaitable[T]]) -> T:
-        return await asyncio.wait_for(factory(), timeout=self._remaining(deadline))
+        remaining = self._remaining(deadline)
+        return await asyncio.wait_for(factory(), timeout=remaining)
 
     async def _persistence_within(
         self,

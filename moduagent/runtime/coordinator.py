@@ -8,7 +8,7 @@ import json
 import re
 import uuid
 from collections.abc import AsyncIterator, Mapping
-from contextlib import suppress
+from contextlib import aclosing
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -35,7 +35,6 @@ from moduagent.errors import (
 from moduagent.execution.base import (
     DurableBoundary,
     EngineContext,
-    EngineEmission,
     EngineOutcome,
     EngineSnapshot,
     ExecutionEngine,
@@ -59,6 +58,7 @@ from moduagent.observability.sinks import (
 )
 from moduagent.persistence import RunCheckpoint, RunSnapshot
 from moduagent.persistence.snapshot import identity_scope_digest
+from moduagent.runtime._engine_driver import TERMINAL_EVENT_TYPES, drive_engine
 from moduagent.runtime.context import (
     AgentResult,
     RunContext,
@@ -85,7 +85,6 @@ from moduagent.skills.tools import SKILL_RESOURCE_TOOL_NAMES
 _RUN_ID_METADATA_KEY = "moduagent.run_id"
 _ENGINE_SNAPSHOT_POLICY_KEY = "_moduagent_engine_snapshot"
 _ENGINE_INITIALIZED_POLICY_KEY = "_moduagent_engine_initialized"
-_TERMINAL_EVENT_TYPES = frozenset({EventType.RUN_COMPLETED, EventType.RUN_FAILED})
 _NON_RESUMABLE_GUARD_REASONS = frozenset(
     {
         FinishReason.MAX_MODEL_TURNS,
@@ -115,7 +114,7 @@ _PUBLIC_STREAM_EVENT_TYPES = frozenset(
     {
         EventType.MODEL_DELTA,
         EventType.FINAL_DELTA,
-        *_TERMINAL_EVENT_TYPES,
+        *TERMINAL_EVENT_TYPES,
     }
 )
 _EVENT_SINK_TIMEOUT_SECONDS = 0.25
@@ -719,7 +718,9 @@ class RunCoordinator(AgentRuntime):
         # Resume is loaded before the EventPublisher is created so the first
         # new event continues the durable monotonic sequence.
         try:
-            trusted_identity = await self._resolve_trusted_identity(request)
+            trusted_identity = await self._within(
+                deadline, lambda: self._resolve_trusted_identity(request)
+            )
             self._validate_conversation_store_scope(trusted_identity)
             if request.resume_run_id:
                 resumed_snapshot, checkpoint = await self._load_resume(
@@ -798,9 +799,11 @@ class RunCoordinator(AgentRuntime):
                     history=tuple(history),
                 )
             context.metadata.update(trusted_identity)
-            await self._bind_delegation_runtime(
-                context,
-                absolute_deadline=absolute_deadline,
+            await self._within(
+                deadline,
+                lambda: self._bind_delegation_runtime(
+                    context, absolute_deadline=absolute_deadline
+                ),
             )
             group_deadline = context.metadata.get("_moduagent_execution_group_deadline")
             if isinstance(group_deadline, str):
@@ -949,100 +952,18 @@ class RunCoordinator(AgentRuntime):
             for pending in services.drain_events():
                 yield pending
 
-            outcome: EngineOutcome | None = None
-            iterator = self.engine.execute(
-                engine_context,
-                state,
+            driver = drive_engine(
+                self.engine.execute(engine_context, state, services),
                 services,
-            ).__aiter__()
-            next_emission: asyncio.Task[EngineEmission] | None = None
-            event_ready: asyncio.Task[None] | None = None
-            try:
-                next_emission = asyncio.create_task(iterator.__anext__())
-                while True:
-                    for pending in services.drain_events():
-                        yield pending
-
-                    event_ready = asyncio.create_task(services.wait_for_events())
-                    done, _ = await asyncio.wait(
-                        (next_emission, event_ready),
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    if event_ready not in done:
-                        event_ready.cancel()
-                        with suppress(asyncio.CancelledError):
-                            await event_ready
+                run_id=run_id,
+                publish=self._publish_engine_event,
+            )
+            async with aclosing(driver):
+                async for item in driver:
+                    if isinstance(item, EngineOutcome):
+                        outcome = item
                     else:
-                        await event_ready
-                    event_ready = None
-
-                    for pending in services.drain_events():
-                        yield pending
-                    if not next_emission.done():
-                        continue
-
-                    try:
-                        emission = next_emission.result()
-                    except StopAsyncIteration:
-                        break
-                    except BaseException:
-                        for pending in services.drain_after_events():
-                            yield pending
-                        raise
-                    next_emission = None
-
-                    if not isinstance(emission, EngineEmission):
-                        raise TypeError("ExecutionEngine must yield EngineEmission")
-                    if emission.event is not None:
-                        if outcome is not None:
-                            raise ExecutionInvariantError(
-                                "ExecutionEngine emitted an event after its outcome"
-                            )
-                        if emission.event.type in _TERMINAL_EVENT_TYPES:
-                            raise ExecutionInvariantError(
-                                "terminal events are owned by RunCoordinator"
-                            )
-                        if emission.event.run_id != run_id:
-                            raise ExecutionInvariantError(
-                                "ExecutionEngine emitted an event for another run"
-                            )
-                        published_key = (run_id, emission.event.event_id)
-                        if published_key not in self._published_events:
-                            published = await self._publish(emission.event)
-                        else:
-                            published = self._published_event(emission.event)
-                        yield published
-                        for pending in services.drain_after_events():
-                            yield pending
-                    else:
-                        if outcome is not None:
-                            raise ExecutionInvariantError(
-                                "ExecutionEngine emitted more than one outcome"
-                            )
-                        outcome = emission.outcome
-                    next_emission = asyncio.create_task(iterator.__anext__())
-            finally:
-                if event_ready is not None and not event_ready.done():
-                    event_ready.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await event_ready
-                if next_emission is not None and not next_emission.done():
-                    next_emission.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await next_emission
-                close_iterator = getattr(iterator, "aclose", None)
-                if callable(close_iterator):
-                    with suppress(Exception):
-                        await close_iterator()
-
-            for pending in services.drain_events():
-                yield pending
-            for pending in services.drain_after_events():
-                yield pending
-            if outcome is None:
-                raise ExecutionInvariantError(
-                    "ExecutionEngine ended without a terminal outcome"
-                )
+                        yield item
 
             result, event_type = await self._finish_outcome(
                 engine_context,
@@ -1069,84 +990,21 @@ class RunCoordinator(AgentRuntime):
                     state,
                 )
             yield terminal
-        except GeneratorExit:
+        except (GeneratorExit, asyncio.CancelledError) as exc:
             context.status = RunStatus.CANCELLED
             context.metadata["_moduagent_terminal_reason"] = (
                 FinishReason.CANCELLED.value
             )
             self._normalize_skill_resource_messages(context)
             if cleanup_writes_allowed:
-                await asyncio.shield(self._persist_safely(context))
-                if engine_context is not None:
-                    await asyncio.shield(
-                        self._checkpoint_state_safely(
-                            engine_context,
-                            services,
-                            state,
-                        )
-                    )
-            raise
-        except asyncio.CancelledError:
-            context.status = RunStatus.CANCELLED
-            context.metadata["_moduagent_terminal_reason"] = (
-                FinishReason.CANCELLED.value
-            )
-            self._normalize_skill_resource_messages(context)
-            if cleanup_writes_allowed:
-                await self._persist_safely(context)
-                if engine_context is not None:
-                    await self._checkpoint_state_safely(
-                        engine_context,
-                        services,
-                        state,
-                    )
-            raise
-        except asyncio.TimeoutError as exc:
-            context.status = RunStatus.FAILED
-            context.metadata["_moduagent_terminal_reason"] = FinishReason.TIMEOUT.value
-            diagnostic = await self._capture_terminal_failure(context, exc)
-            self._normalize_skill_resource_messages(context)
-            if cleanup_writes_allowed:
-                await self._persist_safely(context)
-                if engine_context is not None:
-                    await self._checkpoint_state_safely(
-                        engine_context,
-                        services,
-                        state,
-                    )
-            result = self._result(
-                context,
-                FinishReason.TIMEOUT,
-                error="run timed out",
-            )
-            summary = {
-                "category": "timeout",
-                "code": "run_timeout",
-                "retryable": True,
-                "resumable": self._is_safely_resumable(context),
-            }
-            summary.update(diagnostic)
-            result = self._with_error_summary(result, summary)
-            result = self._with_run_usage(
-                result,
-                context,
-                started_at=run_started_at,
-            )
-            for pending in services.drain_events():
-                yield pending
-            for pending in services.drain_after_events():
-                yield pending
-            await self._flush_diagnostics_safely(run_id)
-            terminal = await self._publish_terminal(
-                AgentEvent(EventType.RUN_FAILED, run_id, {"result": result})
-            )
-            if cleanup_writes_allowed and engine_context is not None:
-                await self._checkpoint_state_safely(
-                    engine_context,
-                    services,
-                    state,
+                cleanup = self._save_interrupted(
+                    context, engine_context, services, state
                 )
-            yield terminal
+                if isinstance(exc, GeneratorExit):
+                    await asyncio.shield(cleanup)
+                else:
+                    await cleanup
+            raise
         except Exception as exc:
             finish_reason = self._finish_reason_for_exception(exc)
             context.status = RunStatus.FAILED
@@ -1156,19 +1014,17 @@ class RunCoordinator(AgentRuntime):
             diagnostic = await self._capture_terminal_failure(context, exc)
             self._normalize_skill_resource_messages(context)
             if cleanup_writes_allowed:
-                await self._persist_safely(context)
-                if engine_context is not None:
-                    await self._checkpoint_state_safely(
-                        engine_context,
-                        services,
-                        state,
-                    )
+                await self._save_interrupted(context, engine_context, services, state)
             result = self._result(
                 context,
                 finish_reason,
                 error=self._public_error(exc),
             )
-            summary = dict(self._error_summary(exc, context=context))
+            summary = dict(
+                self._error_summary(
+                    exc, resumable=services.checkpoints.can_resume(context)
+                )
+            )
             summary.update(diagnostic)
             result = self._with_error_summary(result, summary)
             result = self._with_run_usage(
@@ -1214,6 +1070,34 @@ class RunCoordinator(AgentRuntime):
             stale_reserved = [key for key in self._reserved_events if key[0] == run_id]
             for key in stale_reserved:
                 self._reserved_events.pop(key, None)
+
+    async def _publish_engine_event(self, event: AgentEvent) -> AgentEvent:
+        if (event.run_id, event.event_id) in self._published_events:
+            return self._published_event(event)
+        return await self._publish(event)
+
+    async def _save_interrupted(
+        self,
+        context: RunContext,
+        engine_context: EngineContext | None,
+        services: RuntimeServices,
+        state: Any,
+    ) -> None:
+        # If the response checkpoint failed, do not let cleanup append a
+        # batch that is absent from the last durable state. Retry the write
+        # first so a later resume cannot reuse its key for a different answer.
+        if (
+            engine_context is not None
+            and services.checkpointing_enabled
+            and services.checkpoints.latest is None
+            and any(m.role is MessageRole.ASSISTANT for m in context.new_messages)
+        ):
+            await self._checkpoint_state_safely(engine_context, services, state)
+            if services.checkpoints.latest is None:
+                return
+        await self._persist_safely(context)
+        if engine_context is not None:
+            await self._checkpoint_state_safely(engine_context, services, state)
 
     async def _flush_diagnostics_safely(self, run_id: str) -> None:
         flush_diagnostics = getattr(
@@ -1507,7 +1391,11 @@ class RunCoordinator(AgentRuntime):
         metadata = dict(base.metadata)
         metadata.update(dict(outcome.metadata))
         if failed:
-            summary = dict(self._outcome_error_summary(outcome, context=context.run))
+            summary = dict(
+                self._outcome_error_summary(
+                    outcome, resumable=services.checkpoints.can_resume(context.run)
+                )
+            )
             primary_failure = _project_primary_failure(context.run.primary_failure)
             if primary_failure:
                 summary.update(primary_failure)
@@ -1638,6 +1526,7 @@ class RunCoordinator(AgentRuntime):
                 state=self.engine.encode_state(state),
             )
         except Exception:
+            services.checkpoints.invalidate()
             return
         await services.checkpoint_safely(
             context,
@@ -1764,6 +1653,8 @@ class RunCoordinator(AgentRuntime):
     def _public_error(error: Exception) -> str:
         """Project an exception to the terminal result without raw provider data."""
 
+        if isinstance(error, asyncio.TimeoutError):
+            return "run timed out"
         if isinstance(error, StateMigrationError):
             return "checkpoint state migration failed"
         if isinstance(error, CheckpointNotFoundError):
@@ -1794,12 +1685,14 @@ class RunCoordinator(AgentRuntime):
         self,
         error: Exception,
         *,
-        context: RunContext | None = None,
+        resumable: bool,
     ) -> Mapping[str, Any]:
         category = "execution"
         code = "run_failed"
         retryable = False
-        if isinstance(error, CheckpointNotFoundError):
+        if isinstance(error, asyncio.TimeoutError):
+            category, code, retryable = "timeout", "run_timeout", True
+        elif isinstance(error, CheckpointNotFoundError):
             category, code = "persistence", "checkpoint_not_found"
         elif isinstance(error, StateMigrationError):
             category, code = "state_migration", "checkpoint_migration_failed"
@@ -1837,19 +1730,16 @@ class RunCoordinator(AgentRuntime):
             category, code = "execution_invariant", "execution_invariant_failed"
         elif isinstance(error, CancellationError):
             category, code = "cancellation", "run_cancelled"
-        resumable = (
-            False
-            if isinstance(
-                error,
-                (
-                    CheckpointNotFoundError,
-                    StateMigrationError,
-                    ModelGuardTripped,
-                    BudgetExceeded,
-                ),
-            )
-            else self._is_safely_resumable(context)
-        )
+        if isinstance(
+            error,
+            (
+                CheckpointNotFoundError,
+                StateMigrationError,
+                ModelGuardTripped,
+                BudgetExceeded,
+            ),
+        ):
+            resumable = False
         summary = {
             "category": category,
             "code": code,
@@ -1878,6 +1768,8 @@ class RunCoordinator(AgentRuntime):
 
     @staticmethod
     def _finish_reason_for_exception(error: Exception) -> FinishReason:
+        if isinstance(error, asyncio.TimeoutError):
+            return FinishReason.TIMEOUT
         if isinstance(error, ModelTurnBudgetExceeded):
             return FinishReason.MAX_MODEL_TURNS
         if isinstance(error, ModelNoProgressError):
@@ -1915,7 +1807,7 @@ class RunCoordinator(AgentRuntime):
         step_id = existing.get("step_id", default_step_id)
         attempt = existing.get("attempt", default_attempt)
         summary = {
-            **dict(self._error_summary_for_diagnostic(error, context)),
+            **dict(self._error_summary_for_diagnostic(error)),
             **{
                 key: existing[key]
                 for key in ("category", "code", "retryable")
@@ -1993,19 +1885,9 @@ class RunCoordinator(AgentRuntime):
                 pending.extend(value)
         return frozenset(fields)
 
-    def _error_summary_for_diagnostic(
-        self,
-        error: BaseException,
-        context: RunContext,
-    ) -> Mapping[str, Any]:
-        if isinstance(error, asyncio.TimeoutError):
-            return {
-                "category": "timeout",
-                "code": "run_timeout",
-                "retryable": True,
-            }
+    def _error_summary_for_diagnostic(self, error: BaseException) -> Mapping[str, Any]:
         if isinstance(error, Exception):
-            return self._error_summary(error, context=context)
+            return self._error_summary(error, resumable=False)
         return {
             "category": "execution",
             "code": "run_failed",
@@ -2065,7 +1947,7 @@ class RunCoordinator(AgentRuntime):
         self,
         outcome: EngineOutcome,
         *,
-        context: RunContext | None = None,
+        resumable: bool,
     ) -> Mapping[str, Any]:
         codes = {
             FinishReason.TIMEOUT: ("timeout", "run_timeout", True),
@@ -2108,7 +1990,7 @@ class RunCoordinator(AgentRuntime):
                     "component": "policy",
                     "operation": validation_location,
                     "retryable": False,
-                    "resumable": self._is_safely_resumable(context),
+                    "resumable": resumable,
                 }
                 phase = validation_failure.get("phase")
                 if isinstance(phase, str) and phase in {
@@ -2137,19 +2019,9 @@ class RunCoordinator(AgentRuntime):
             "code": code,
             "retryable": retryable,
             "resumable": (
-                False
-                if outcome.finish_reason in _NON_RESUMABLE_GUARD_REASONS
-                else self._is_safely_resumable(context)
+                resumable and outcome.finish_reason not in _NON_RESUMABLE_GUARD_REASONS
             ),
         }
-
-    def _is_safely_resumable(self, context: RunContext | None) -> bool:
-        if self.checkpoint_store is None:
-            return False
-        if context is None:
-            return True
-        safety = str(context.metadata.get("_moduagent_resume_safety", "resumable"))
-        return safety in {"resumable", "terminal"}
 
     @staticmethod
     def _with_error_summary(
@@ -2376,7 +2248,7 @@ class RunCoordinator(AgentRuntime):
 
         if not isinstance(event, AgentEvent):
             raise TypeError("event must be an AgentEvent")
-        if event.type in _TERMINAL_EVENT_TYPES:
+        if event.type in TERMINAL_EVENT_TYPES:
             raise ExecutionInvariantError("terminal events are owned by RunCoordinator")
         return await self._publish_event(event)
 
@@ -2385,7 +2257,7 @@ class RunCoordinator(AgentRuntime):
 
         if not isinstance(event, AgentEvent):
             raise TypeError("event must be an AgentEvent")
-        if event.type not in _TERMINAL_EVENT_TYPES:
+        if event.type not in TERMINAL_EVENT_TYPES:
             raise ValueError("_publish_terminal requires a terminal event")
         return await self._publish_event(event)
 
@@ -2474,7 +2346,7 @@ class RunCoordinator(AgentRuntime):
         await queue.put(event)
         # Start the ordered worker without charging sink latency to the run.
         await asyncio.sleep(0)
-        if event.type in _TERMINAL_EVENT_TYPES:
+        if event.type in TERMINAL_EVENT_TYPES:
             pending_count = queue.qsize() + 1
             drain_timeout = min(
                 _EVENT_SINK_MAX_DRAIN_SECONDS,

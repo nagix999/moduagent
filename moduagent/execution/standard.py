@@ -9,6 +9,8 @@ from typing import Any, Protocol, runtime_checkable
 
 from moduagent.decision import DecisionKind, ExecutionDecision
 from moduagent.errors import ModuAgentError
+from moduagent.execution._finalization import FinalAnswer, finalize_staged
+from moduagent.execution._model_turn import ModelTurn, model_turn, validated_deltas
 from moduagent.execution.base import (
     CodecBackedEngine,
     DurableBoundary,
@@ -18,7 +20,6 @@ from moduagent.execution.base import (
     EngineSnapshot,
     EngineStateCodec,
     ExecutionServices,
-    FinalizationResult,
     ResumeValidation,
 )
 from moduagent.messages import FinishReason, Message
@@ -301,7 +302,7 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                 or not (context.model_capabilities.tool_calling_with_structured_output)
             )
         )
-        last_response: ModelResponse | None = None
+        last_turn: ModelTurn | None = None
         last_assistant_message: Message | None = None
 
         if state.phase is StandardExecutionPhase.DONE:
@@ -324,47 +325,22 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             )
             return
         if state.phase is StandardExecutionPhase.FINALIZE:
-            async for emission in self._finalize(
-                context,
-                state,
-                services,
-                output_schema,
-            ):
-                yield emission
+            yield await self._finalize(context, state, services, output_schema)
             return
 
         while state.model_turn < budget.max_steps:
             if services.remaining_seconds(context) <= 0:
                 raise asyncio.TimeoutError
-            if self.policy.should_stop(context.run) and last_response is not None:
+            if self.policy.should_stop(context.run) and last_turn is not None:
                 if staged_finalization:
-                    async for emission in self._finalize(
-                        context,
-                        state,
-                        services,
-                        output_schema,
-                    ):
-                        yield emission
+                    yield await self._finalize(context, state, services, output_schema)
                     return
-                if last_assistant_message is not None and not (
-                    last_response.tool_calls or last_response.message.tool_calls
-                ):
-                    self._promote_public_response(
-                        context.run,
-                        last_assistant_message,
-                    )
-                self._record_final_response(
+                yield await self._finish_direct(
                     context,
                     state,
-                    last_response.message.content,
-                    replay_safe=True,
-                )
-                state.phase = StandardExecutionPhase.DONE
-                yield EngineEmission(
-                    outcome=EngineOutcome(
-                        FinishReason.COMPLETED,
-                        output=services.decode_output(context, last_response),
-                    )
+                    services,
+                    last_turn,
+                    last_assistant_message,
                 )
                 return
 
@@ -394,14 +370,16 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                 DurableBoundary.BEFORE_MODEL,
             )
 
-            response = await self._model_turn(
+            last_turn = await model_turn(
                 context,
                 services,
                 request,
                 phase="act",
-                public_deltas=not tools and not staged_finalization,
+                internal_event=(
+                    EventType.MODEL_DELTA if tools or staged_finalization else None
+                ),
             )
-            last_response = response
+            response = last_turn.response
             calls = tuple(response.tool_calls or response.message.tool_calls)
             assistant_message = Message.assistant(
                 response.message.content,
@@ -415,13 +393,6 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             )
 
             decision = await self.policy.decide(context.run, response)
-            if (
-                decision.kind is DecisionKind.FINISH
-                and not staged_finalization
-                and not calls
-                and decision.final_output is None
-            ):
-                self._promote_public_response(context.run, assistant_message)
             decision_event = AgentEvent(
                 EventType.POLICY_DECISION,
                 context.run.run_id,
@@ -435,28 +406,21 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
 
             if decision.kind is DecisionKind.FINISH:
                 if staged_finalization and decision.final_output is None:
-                    async for emission in self._finalize(
-                        context,
-                        state,
-                        services,
-                        output_schema,
-                    ):
-                        yield emission
+                    yield await self._finalize(context, state, services, output_schema)
                     return
-                output = (
-                    decision.final_output
-                    if decision.final_output is not None
-                    else services.decode_output(context, response)
-                )
-                self._record_final_response(
-                    context,
-                    state,
-                    response.message.content,
-                    replay_safe=decision.final_output is None,
-                )
-                state.phase = StandardExecutionPhase.DONE
-                yield EngineEmission(
-                    outcome=EngineOutcome(FinishReason.COMPLETED, output=output)
+                if decision.final_output is not None:
+                    # A policy-owned result need not be reproducible from model text.
+                    state.phase = StandardExecutionPhase.DONE
+                    context.run.metadata["_moduagent_resume_safety"] = "manual_required"
+                    yield EngineEmission(
+                        outcome=EngineOutcome(
+                            FinishReason.COMPLETED,
+                            output=decision.final_output,
+                        )
+                    )
+                    return
+                yield await self._finish_direct(
+                    context, state, services, last_turn, assistant_message
                 )
                 return
 
@@ -641,19 +605,45 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                 return
         raise RuntimeError("Standard response disappeared before publication")
 
-    @staticmethod
-    def _record_final_response(
+    async def _finish_direct(
+        self,
         context: EngineContext,
         state: StandardEngineState,
-        content: str | None,
-        *,
-        replay_safe: bool,
-    ) -> None:
-        """Make a stable final response the next replay-safe boundary."""
-
-        state.finalization_response = content if replay_safe else None
+        services: ExecutionServices,
+        turn: ModelTurn,
+        message: Message | None,
+    ) -> EngineEmission:
+        # Both FINISH and should_stop come here. A failed decode must leave
+        # the draft ephemeral, even when interruption cleanup saves the input.
+        response = turn.response
+        output = services.decode_output(context, response)
+        content = response.message.content
+        has_calls = bool(response.tool_calls or response.message.tool_calls)
+        if message is not None and not has_calls:
+            self._promote_public_response(context.run, message)
+        state.phase = StandardExecutionPhase.DONE
+        state.finalization_response = content
         context.run.metadata["_moduagent_resume_safety"] = (
-            "resumable" if content is not None and replay_safe else "manual_required"
+            "resumable" if content is not None else "manual_required"
+        )
+        # The DONE snapshot contains the exact pending conversation batch.
+        # Replay can append_once with the original key without another turn.
+        await self._checkpoint(
+            context, state, services, DurableBoundary.FINALIZATION_RESPONSE
+        )
+        if turn.buffered_deltas and content and not has_calls:
+            for delta in validated_deltas(content, turn.buffered_deltas):
+                await services.defer_event(
+                    context,
+                    AgentEvent(
+                        EventType.MODEL_DELTA,
+                        context.run.run_id,
+                        {"phase": "act", "step": context.run.step, "delta": delta},
+                        visibility=EventVisibility.PUBLIC,
+                    ),
+                )
+        return EngineEmission(
+            outcome=EngineOutcome(FinishReason.COMPLETED, output=output)
         )
 
     @staticmethod
@@ -729,59 +719,16 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             )
         return tuple(projected)
 
-    async def _model_turn(
-        self,
-        context: EngineContext,
-        services: ExecutionServices,
-        request: ModelRequest,
-        *,
-        phase: str,
-        public_deltas: bool,
-    ) -> ModelResponse:
-        response: ModelResponse | None = None
-        if context.stream_model:
-            async for chunk in services.stream_model(
-                context,
-                request,
-                phase=phase,
-                delta_event_type=EventType.MODEL_DELTA,
-                delta_visibility=(
-                    EventVisibility.PUBLIC
-                    if public_deltas
-                    else EventVisibility.INTERNAL
-                ),
-                delta_data={"step": context.run.step},
-            ):
-                if chunk.response is not None:
-                    response = chunk.response
-        else:
-            response = await services.request_model(
-                context,
-                request,
-                phase=phase,
-            )
-        if response is None:
-            raise RuntimeError("model invocation ended without a response")
-        return response
-
     async def _finalize(
         self,
         context: EngineContext,
         state: StandardEngineState,
         services: ExecutionServices,
         output_schema: Mapping[str, Any] | None,
-    ) -> AsyncIterator[EngineEmission]:
+    ) -> EngineEmission:
         state.phase = StandardExecutionPhase.FINALIZE
-        buffered_deltas: tuple[str, ...] = ()
-        finalized: FinalizationResult
-        if state.finalization_response is None:
-            state.finalization_count += 1
-            await self._checkpoint(
-                context,
-                state,
-                services,
-                DurableBoundary.FINALIZATION_STARTED,
-            )
+
+        async def prepare() -> ModelRequest:
             request = ModelRequest(
                 messages=(
                     *context.run.messages,
@@ -795,84 +742,38 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                     if key not in {"tools", "tool_choice", "parallel_tool_calls"}
                 },
             )
-            request = await services.prepare_model_request(
+            return await services.prepare_model_request(
                 context,
                 request,
                 phase="finalize",
                 skill_phase="finalize",
             )
-            finalized = await services.finalize(
-                context,
-                request,
-                phase="finalize",
-            )
-            self._record_final_response(
-                context,
-                state,
-                finalized.content,
-                replay_safe=True,
-            )
-            buffered_deltas = finalized.buffered_deltas
-            await self._checkpoint(
-                context,
-                state,
-                services,
-                DurableBoundary.FINALIZATION_RESPONSE,
-            )
-        else:
-            response = ModelResponse(Message.assistant(state.finalization_response))
-            finalized = FinalizationResult(
-                response=response,
-                output=services.decode_output(context, response),
-                content=state.finalization_response,
-                persisted=state.finalization_persisted,
-            )
 
-        content = state.finalization_response
-        if content is None:
-            raise RuntimeError("finalization did not record a stable response")
-        if not state.finalization_persisted:
-            finalized = await services.persist_finalization(
-                context,
-                finalized,
-            )
-            if finalized.content != content or not finalized.persisted:
-                raise RuntimeError(
-                    "finalization persistence did not confirm the response"
-                )
-            state.finalization_persisted = True
-            await self._checkpoint(
-                context,
-                state,
-                services,
-                DurableBoundary.FINALIZATION_PERSISTED,
-            )
+        async def save(boundary: DurableBoundary, answer: FinalAnswer) -> None:
+            if boundary is DurableBoundary.FINALIZATION_STARTED:
+                state.finalization_count += 1
+            if answer.content is not None:
+                state.finalization_response = answer.content
+                context.run.metadata["_moduagent_resume_safety"] = "resumable"
+            state.finalization_persisted = answer.persisted
+            state.finalization_emitted = answer.emitted
+            if answer.emitted:
+                state.phase = StandardExecutionPhase.DONE
+            await self._checkpoint(context, state, services, boundary)
 
-        emit = not state.finalization_emitted
-        if emit:
-            state.finalization_emitted = True
-            state.phase = StandardExecutionPhase.DONE
-            await self._checkpoint(
-                context,
-                state,
-                services,
-                DurableBoundary.FINALIZATION_EMITTED,
-            )
-        if emit:
-            await services.emit_finalization(
-                context,
-                replace(
-                    finalized,
-                    buffered_deltas=buffered_deltas,
-                    persisted=True,
-                ),
-                phase="finalize",
-            )
-        yield EngineEmission(
-            outcome=EngineOutcome(
-                FinishReason.COMPLETED,
-                output=finalized.output,
-            )
+        output = await finalize_staged(
+            context,
+            services,
+            previous=FinalAnswer(
+                state.finalization_response,
+                state.finalization_persisted,
+                state.finalization_emitted,
+            ),
+            prepare=prepare,
+            save=save,
+        )
+        return EngineEmission(
+            outcome=EngineOutcome(FinishReason.COMPLETED, output=output)
         )
 
 

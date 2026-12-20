@@ -776,3 +776,33 @@ def test_model_clients_close_only_their_internally_created_transport(
         assert injected_ollama.close_calls == 0
 
     asyncio.run(scenario())
+
+
+def test_primary_choice_is_consistent_across_json_and_interleaved_sse() -> None:
+    async def scenario() -> None:
+        primary = {"index": 0, "message": {"content": "A"}, "finish_reason": "length"}
+        other = {"index": 1, "message": {"content": "B"}, "finish_reason": "stop"}
+        events = [
+            {"choices": [{"index": 1, "delta": {"content": "discard"}}]},
+            {"choices": [primary, other]},
+            {"choices": [], "usage": {"total_tokens": 7}},
+        ]
+        client = OpenAICompatibleClient(
+            base_url="http://model/v1",
+            model="m",
+            transport=FakeTransport(
+                response={"choices": [other, primary]},
+                lines=[*(f"data: {json.dumps(e)}" for e in events), "data: [DONE]"],
+            ),
+        )
+        request = ModelRequest((Message.user("go"),), options={"n": 2})
+        direct = await client.complete(request)
+        chunks = [chunk async for chunk in client.stream(request)]
+        assert [c.delta for c in chunks if c.delta] == ["A"]
+        final = chunks[-1].response
+        assert final is not None
+        assert final.message.content == direct.message.content == "A"
+        assert final.finish_reason == direct.finish_reason == "length"
+        assert final.usage.total_tokens == 7
+
+    asyncio.run(scenario())

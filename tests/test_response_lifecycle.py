@@ -1,0 +1,238 @@
+"""Cross-engine invariants for the public Agent API and interrupted runs."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from pydantic import BaseModel
+
+from moduagent import (
+    Agent,
+    EventType,
+    FinishReason,
+    InMemoryCheckpointStore,
+    InMemoryConversationStore,
+    Message,
+    ModelCapabilities,
+    ModelChunk,
+    ModelResponse,
+    RunLimits,
+    RuntimeBindings,
+)
+
+
+class Answer(BaseModel):
+    code: int
+
+
+class ScriptedModel:
+    capabilities = ModelCapabilities()
+
+    def __init__(self, *answers: str, reason: str = "stop") -> None:
+        self.answers = iter(answers)
+        self.reason = reason
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        return ModelResponse(
+            Message.assistant(next(self.answers)), finish_reason=self.reason
+        )
+
+    async def stream(self, request):
+        response = await self.complete(request)
+        yield ModelChunk(delta=response.message.content)
+        yield ModelChunk(response=response)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_validation_precedes_all_publication(streaming: bool) -> None:
+    async def scenario() -> None:
+        invalid = '{"code":"invalid"}'
+        model = ScriptedModel(invalid, '{"code":1}')
+        store = InMemoryConversationStore()
+        checkpoints = InMemoryCheckpointStore()
+        agent = Agent.create(
+            model=model,
+            instructions="answer",
+            output=Answer,
+            conversation_store=store,
+            checkpoint_store=checkpoints,
+        )
+        if streaming:
+            events = [e async for e in agent.stream("Q1", session_id="s")]
+            assert [e.type for e in events] == [EventType.RUN_FAILED]
+            result = events[-1].data["result"]
+        else:
+            result = await agent.run("Q1", session_id="s")
+        assert result.error_summary["code"] == "output_validation_failed"
+        assert invalid not in [m.content for m in result.messages]
+        assert await store.load("s") == [Message.user("Q1")]
+        snapshot = await checkpoints.load_snapshot(result.run_id)
+        assert snapshot is not None
+        assert snapshot.finalization_markers.response is None
+        assert invalid not in [m.get("content") for m in snapshot.common_state.messages]
+        assert invalid not in [
+            m.get("content") for m in snapshot.common_state.new_messages
+        ]
+        assert await agent.ask("Q2", session_id="s") == Answer(code=1)
+        assert invalid not in [m.content for m in model.requests[-1].messages]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["structured_only", "always"])
+def test_resume_after_append_reuses_answer_and_exact_batch(mode: str) -> None:
+    class Checkpoints(InMemoryCheckpointStore):
+        latest = None
+
+        async def save_snapshot(self, snapshot):
+            await super().save_snapshot(snapshot)
+            self.latest = snapshot.run_id
+
+    class History(InMemoryConversationStore):
+        at_append = None
+
+        async def append_once(self, session_id, idempotency_key, messages):
+            added = await super().append_once(session_id, idempotency_key, messages)
+            if added and any(m.role.value == "assistant" for m in messages):
+                self.at_append = await checkpoints.load_snapshot(checkpoints.latest)
+            return added
+
+    checkpoints = Checkpoints()
+    store = History()
+    answers = ("draft", "A", "B") if mode == "always" else ("A", "B")
+    model = ScriptedModel(*answers)
+
+    def new_agent() -> Agent:
+        return Agent.create(
+            model=model,
+            instructions="answer",
+            finalization_mode=mode,
+            checkpoint_store=checkpoints,
+            conversation_store=store,
+        )
+
+    async def scenario() -> None:
+        first = await new_agent().run("Q", session_id="s")
+        assert first.output == "A"
+        assert store.at_append is not None
+        calls = len(model.requests)
+        # Simulate a hard stop after the append but before the next write.
+        # Recreate the Agent with the durable state visible at that instant.
+        await checkpoints.save_snapshot(store.at_append)
+        resumed = await new_agent().resume(first.run_id, session_id="s")
+        assert resumed.output == "A"
+        assert len(model.requests) == calls
+        assert [m.content for m in await store.load("s")] == ["Q", "A"]
+
+    asyncio.run(scenario())
+
+
+def test_unacknowledged_checkpoint_never_advertises_resume() -> None:
+    class Offline(InMemoryCheckpointStore):
+        async def save_snapshot(self, snapshot):
+            raise OSError("offline")
+
+    async def scenario() -> None:
+        store = Offline()
+        model = ScriptedModel("unused")
+        agent = Agent.create(model=model, instructions="answer", checkpoint_store=store)
+        result = await agent.run("Q", session_id="s")
+        assert result.error_summary["code"] == "persistence_failed"
+        assert not result.error_summary["resumable"]
+        assert await store.load_snapshot(result.run_id) is None
+        assert not model.requests
+
+    asyncio.run(scenario())
+
+
+def test_old_snapshot_does_not_acknowledge_a_later_failed_write() -> None:
+    class Store(InMemoryCheckpointStore):
+        offline = False
+
+        async def save_snapshot(self, snapshot):
+            if self.offline:
+                raise OSError("offline")
+            await super().save_snapshot(snapshot)
+
+    class Model(ScriptedModel):
+        async def complete(self, request):
+            store.offline = True
+            return await super().complete(request)
+
+    store = Store()
+
+    async def scenario() -> None:
+        history = InMemoryConversationStore()
+        agent = Agent.create(
+            model=Model("A"),
+            instructions="Q",
+            checkpoint_store=store,
+            conversation_store=history,
+        )
+        result = await agent.run("Q", session_id="s")
+        assert result.error_summary["code"] == "persistence_failed"
+        assert not result.error_summary["resumable"]
+        assert await store.load_snapshot(result.run_id) is not None
+        assert await history.load("s") == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reason", ["length", "max_tokens", "timeout"])
+def test_truncated_stream_is_not_public(reason: str) -> None:
+    async def scenario() -> None:
+        model = ScriptedModel("partial", reason=reason)
+        agent = Agent.create(model=model, instructions="answer")
+        events = [e async for e in agent.stream("Q")]
+        assert [e.type for e in events] == [EventType.RUN_FAILED]
+        result = events[-1].data["result"]
+        assert result.error_summary["code"] == "model_output_incomplete"
+
+    asyncio.run(scenario())
+
+
+def test_normalized_answer_wins_over_inconsistent_deltas() -> None:
+    class Inconsistent(ScriptedModel):
+        async def stream(self, request):
+            yield ModelChunk(delta="discarded")
+            yield ModelChunk(response=await self.complete(request))
+
+    async def scenario() -> None:
+        agent = Agent.create(model=Inconsistent("accepted"), instructions="answer")
+        events = [e async for e in agent.stream("Q")]
+        assert [e.type for e in events] == [
+            EventType.MODEL_DELTA,
+            EventType.RUN_COMPLETED,
+        ]
+        assert events[0].data["delta"] == events[1].data["result"].output == "accepted"
+
+    asyncio.run(scenario())
+
+
+def test_deadline_cancels_pending_identity_provider() -> None:
+    async def scenario() -> None:
+        stopped = asyncio.Event()
+
+        async def resolve():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        model = ScriptedModel("unused")
+        agent = Agent.create(
+            model=model,
+            instructions="answer",
+            runtime_bindings=RuntimeBindings(tenant_context_provider=resolve),
+            limits=RunLimits(timeout_seconds=0.05),
+        )
+        result = await asyncio.wait_for(agent.run("Q"), timeout=2.0)
+        assert stopped.is_set()
+        assert result.finish_reason is FinishReason.TIMEOUT
+        assert result.error_summary["code"] == "run_timeout"
+        assert not model.requests
+
+    asyncio.run(scenario())

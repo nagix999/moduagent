@@ -1226,3 +1226,29 @@ def test_event_sink_mutation_cannot_change_streamed_terminal_result() -> None:
         assert result.finish_reason is FinishReason.COMPLETED
 
     asyncio.run(scenario())
+
+
+def test_engine_must_produce_exactly_one_outcome() -> None:
+    async def scenario(count: int) -> None:
+        class BrokenEngine(StandardExecutionEngine):
+            async def execute(self, context, state, services):
+                for _ in range(count):
+                    yield EngineEmission(
+                        outcome=EngineOutcome(FinishReason.COMPLETED, output="done")
+                    )
+
+        runtime = _coordinator(
+            ScriptedModel([]),
+            engine=BrokenEngine(StandardDecisionPolicy()),
+        )
+        events = [
+            event
+            async for event in runtime.stream(RunRequest("work", "session-outcome"))
+            if event.type in {EventType.RUN_COMPLETED, EventType.RUN_FAILED}
+        ]
+        assert [event.type for event in events] == [EventType.RUN_FAILED]
+        result = events[0].data["result"]
+        assert result.error_summary["code"] == "execution_invariant_failed"
+
+    asyncio.run(scenario(0))
+    asyncio.run(scenario(2))

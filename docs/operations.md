@@ -55,7 +55,7 @@ provider 응답의 종료 이유가 `timeout`, `length`, `max_tokens`이면 부�
 
 strict Plan의 schema-only `StepResult`가 잘못된 JSON이거나 Pydantic schema에 맞지 않으면 현재 단계를 즉시 `failed`로 전이하고 `step_result_schema_invalid`를 반환합니다. 같은 `StepResult` 요청을 반복하거나 `max_step_attempts`만큼 재생성하지 않습니다. 최종 Pydantic output 검증 실패도 provider retry가 아니라 terminal output validation 실패입니다.
 
-stream에서 아직 delta를 공개하지 않은 transient 오류만 재시도할 수 있습니다. 하나 이상의 delta를 이미 내보낸 뒤 연결이 끊기면 중복 출력을 막기 위해 retryable transport 오류라도 같은 stream을 다시 시작하지 않습니다. `MODEL_STARTED`, `MODEL_FAILED`, `RETRY` 이벤트로 model turn, attempt, phase, 요청의 message·Tool 개수, structured-output 사용 여부와 지연시간을 확인할 수 있습니다. 이 이벤트에는 prompt·message content·Tool arguments·provider body를 넣지 않습니다. `RETRY`와 `error_summary`에도 정제된 category와 code만 기록됩니다.
+모델 스트림의 일시적 오류는 공급자로부터 첫 텍스트 조각을 받기 전까지만 재시도합니다. 한 조각이라도 받았다면 아직 사용자에게 공개하지 않았더라도 같은 스트림을 다시 시작하지 않습니다. `MODEL_STARTED`, `MODEL_FAILED`, `RETRY` 이벤트로 model turn, attempt, phase, 요청의 message·Tool 개수, structured-output 사용 여부와 지연시간을 확인할 수 있습니다. 이 이벤트에는 prompt·message content·Tool arguments·provider body를 넣지 않습니다. `RETRY`와 `error_summary`에도 정제된 category와 code만 기록됩니다.
 
 `LoggingEventSink`는 기본적으로 `MODEL_DELTA`, `STEP_MODEL_DELTA`,
 `FINAL_DELTA`를 기록하지 않습니다. 개발 중 chunk 단위 이벤트 개수가

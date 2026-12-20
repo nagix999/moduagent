@@ -834,6 +834,11 @@ async def stream_result() -> None:
 Handle both public delta types: direct Standard responses use `MODEL_DELTA`;
 staged finalization, including Plan-and-Execute, uses `FINAL_DELTA`.
 
+Direct Standard responses now buffer public deltas until the complete response
+passes validation. This delays the first visible token and uses memory proportional
+to the response size. See [execution and recovery](docs/execution-architecture.md)
+for the checkpoint and replay behavior.
+
 `stream_all()` also exposes diagnostic internal events and intermediate model
 deltas. Use it only in an access-controlled diagnostic path, not as a direct
 user-facing stream.

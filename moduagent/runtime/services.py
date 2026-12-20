@@ -11,10 +11,10 @@ from moduagent.errors import (
     ModelInvocationError,
     ModuAgentError,
     OutputValidationError,
-    PersistenceError,
     SkillError,
     ToolInvocationError,
 )
+from moduagent.execution._model_turn import model_turn, validated_deltas
 from moduagent.execution.base import (
     DurableBoundary,
     EngineContext,
@@ -39,6 +39,7 @@ from moduagent.models import (
 from moduagent.runtime.events import AgentEvent
 from moduagent.runtime.events import EventType
 from moduagent.runtime.events import EventVisibility
+from moduagent.runtime._checkpoint_writer import CheckpointWriter
 from moduagent.runtime.context import RunStatus
 from moduagent.runtime.model_guard import (
     ModelGuardSnapshot,
@@ -66,13 +67,6 @@ from moduagent.tools import (
 
 _RUN_ID_METADATA_KEY = "moduagent.run_id"
 _PUBLIC_FINAL_METADATA_KEY = "moduagent.public_final"
-_ENGINE_OWNED_POLICY_KEYS = frozenset(
-    {
-        "_moduagent_engine_snapshot",
-        "execution_state",
-        "plan",
-    }
-)
 _MAX_PENDING_SERVICE_EVENTS = 256
 _MODEL_GUARD_POLICY_KEY = "_moduagent_model_guard"
 _TOOL_PROGRESS_POLICY_KEY = "_moduagent_successful_tool_progress"
@@ -113,11 +107,7 @@ class RuntimeServices:
         init=False,
         repr=False,
     )
-    _last_engine_snapshot: EngineSnapshot | None = field(
-        default=None,
-        init=False,
-        repr=False,
-    )
+    checkpoints: CheckpointWriter = field(init=False, repr=False)
     _model_guard: NoProgressCircuitBreaker | None = field(
         default=None,
         init=False,
@@ -133,6 +123,14 @@ class RuntimeServices:
         init=False,
         repr=False,
     )
+
+    def __post_init__(self) -> None:
+        self.checkpoints = CheckpointWriter(
+            store=getattr(self.runtime, "checkpoint_store", None),
+            fingerprint=getattr(
+                getattr(self.runtime, "agent_spec", None), "agent_fingerprint", None
+            ),
+        )
 
     def bind(self, context: EngineContext) -> None:
         """Bind this per-run service bundle as the auxiliary ModelGateway."""
@@ -176,13 +174,13 @@ class RuntimeServices:
 
         if not isinstance(snapshot, EngineSnapshot):
             raise TypeError("snapshot must be an EngineSnapshot")
-        self._last_engine_snapshot = snapshot
+        self.checkpoints.restore(snapshot)
 
     @property
     def checkpointing_enabled(self) -> bool:
         """Whether Engine checkpoints have a durable destination for this run."""
 
-        return self.runtime.checkpoint_store is not None
+        return self.checkpoints.store is not None
 
     async def complete(
         self,
@@ -252,7 +250,7 @@ class RuntimeServices:
         finally:
             self._sync_model_guard_state(context)
         if self.checkpointing_enabled:
-            snapshot = self._last_engine_snapshot
+            snapshot = self.checkpoints.latest
             if snapshot is None:
                 # Automatic Skill selection and LLM Plan creation can invoke a
                 # Model before Engine.initialize() has a state to checkpoint.
@@ -1159,11 +1157,11 @@ class RuntimeServices:
             operation="tool",
             count=len(calls),
         )
-        if self.runtime.checkpoint_store is not None:
+        if self.checkpointing_enabled:
             # Until a post-outcome Engine checkpoint proves otherwise, an
             # interrupted invocation may have completed outside this process.
             context.run.metadata["_moduagent_resume_safety"] = "manual_required"
-            if self._last_engine_snapshot is None:
+            if self.checkpoints.latest is None:
                 raise ExecutionInvariantError(
                     "Tool execution requires a durable Engine snapshot"
                 )
@@ -1171,7 +1169,7 @@ class RuntimeServices:
             # or side effect. A failed save aborts the invocation.
             await self.checkpoint(
                 context,
-                self._last_engine_snapshot,
+                self.checkpoints.latest,
                 boundary=DurableBoundary.TOOL_INVOCATION_PENDING,
             )
         for call in calls:
@@ -1333,23 +1331,8 @@ class RuntimeServices:
                 visibility=EventVisibility.INTERNAL,
             ),
         )
-        response: ModelResponse | None = None
-        deltas: list[str] = []
-        if context.stream_model:
-            async for chunk in self.stream_model(
-                context,
-                request,
-                phase=phase,
-                delta_event_type=None,
-            ):
-                if chunk.delta:
-                    deltas.append(chunk.delta)
-                if chunk.response is not None:
-                    response = chunk.response
-        else:
-            response = await self.request_model(context, request, phase=phase)
-        if response is None:
-            raise ModelProtocolError("finalization returned no response")
+        turn = await model_turn(context, self, request, phase=phase)
+        response = turn.response
         if response.tool_calls or response.message.tool_calls:
             raise ModelProtocolError("finalization returned tool calls")
         finish_reason = (response.finish_reason or "").lower()
@@ -1363,7 +1346,7 @@ class RuntimeServices:
             response=response,
             output=output,
             content=str(content),
-            buffered_deltas=tuple(deltas),
+            buffered_deltas=turn.buffered_deltas,
         )
         await self.defer_event(
             context,
@@ -1432,13 +1415,7 @@ class RuntimeServices:
             )
         if not context.stream_model:
             return
-        deltas = (
-            finalized.buffered_deltas
-            if finalized.buffered_deltas
-            and "".join(finalized.buffered_deltas) == finalized.content
-            else (finalized.content,)
-        )
-        for value in deltas:
+        for value in validated_deltas(finalized.content, finalized.buffered_deltas):
             await self.defer_event(
                 context,
                 AgentEvent(
@@ -1460,24 +1437,6 @@ class RuntimeServices:
             self._mark_model_progress(context)
         if not self.checkpointing_enabled:
             return
-        self._last_engine_snapshot = snapshot
-        context.run.metadata["_moduagent_engine_id"] = snapshot.engine_id
-        context.run.metadata["_moduagent_engine_state_version"] = snapshot.state_version
-        context.run.metadata["_moduagent_engine"] = {
-            "engine_id": snapshot.engine_id,
-            "state_version": snapshot.state_version,
-            "state": dict(snapshot.state),
-            "durable_boundary": boundary.value,
-        }
-        # Preserve the opaque Engine state even when a legacy CheckpointStore
-        # adapter is used. SnapshotStore implementations receive the v4 state
-        # directly; the compatibility key is a lossless fallback for 0.3
-        # stores whose save() method accepts only RunContext.
-        context.run.policy_state["_moduagent_engine_snapshot"] = {
-            "engine_id": snapshot.engine_id,
-            "state_version": snapshot.state_version,
-            "state": dict(snapshot.state),
-        }
         saved_event = self.runtime._reserve_event(
             AgentEvent(
                 EventType.CHECKPOINT_SAVED,
@@ -1491,9 +1450,10 @@ class RuntimeServices:
         )
         checkpoint_started = asyncio.get_running_loop().time()
         try:
-            await self._save_engine_snapshot(
+            await self.checkpoints.write(
                 context,
                 snapshot,
+                boundary=boundary,
                 timeout=self.remaining_seconds(context),
             )
         except BaseException:
@@ -1530,24 +1490,13 @@ class RuntimeServices:
         """Best-effort checkpoint using an independent failure-path budget."""
 
         try:
-            context.run.metadata["_moduagent_engine_id"] = snapshot.engine_id
-            context.run.metadata["_moduagent_engine_state_version"] = (
-                snapshot.state_version
+            await self.checkpoints.write(
+                context, snapshot, boundary=boundary, timeout=1.0
             )
-            context.run.metadata["_moduagent_engine"] = {
-                "engine_id": snapshot.engine_id,
-                "state_version": snapshot.state_version,
-                "state": dict(snapshot.state),
-                "durable_boundary": boundary.value,
-            }
-            context.run.policy_state["_moduagent_engine_snapshot"] = {
-                "engine_id": snapshot.engine_id,
-                "state_version": snapshot.state_version,
-                "state": dict(snapshot.state),
-            }
-            await self._save_engine_snapshot(context, snapshot, timeout=1.0)
         except Exception:
-            pass
+            # Preserve the original run failure. The writer invalidates its
+            # acknowledgement on a failed save, so resume stays disabled.
+            return
 
     async def publish_event(
         self,
@@ -1887,97 +1836,6 @@ class RuntimeServices:
                     failure["recovery"] = recovery
                 projected["failure"] = failure
         return replace(event, data=projected)
-
-    async def _save_engine_snapshot(
-        self,
-        context: EngineContext,
-        snapshot: EngineSnapshot,
-        *,
-        timeout: float,
-    ) -> None:
-        store = self.runtime.checkpoint_store
-        if store is None:
-            return
-        save_snapshot = getattr(store, "save_snapshot", None)
-        if callable(save_snapshot):
-            # Import lazily to keep the Engine contracts below persistence and
-            # to avoid a package initialization cycle.
-            from moduagent.persistence.checkpoint import _build_run_snapshot
-
-            compatibility_policy_state = {
-                key: value
-                for key, value in context.run.policy_state.items()
-                if key not in _ENGINE_OWNED_POLICY_KEYS
-            }
-            agent_spec = getattr(self.runtime, "agent_spec", None)
-            fingerprint = getattr(agent_spec, "agent_fingerprint", None)
-            finalization = snapshot.state.get("finalization")
-            if snapshot.engine_id in {"standard", "plan"} and isinstance(
-                finalization,
-                Mapping,
-            ):
-                envelope = _build_run_snapshot(
-                    context.run,
-                    snapshot,
-                    compatibility_policy_state=compatibility_policy_state,
-                    agent_fingerprint=(
-                        fingerprint
-                        if isinstance(fingerprint, str) and fingerprint
-                        else None
-                    ),
-                )
-            else:
-                # Bootstrap and custom Engine snapshots retain the 0.4
-                # compatibility path until they expose common finalization
-                # markers explicitly.
-                from moduagent.persistence import RunCheckpoint
-
-                checkpoint = replace(
-                    RunCheckpoint.from_context(context.run),
-                    execution_state=None,
-                    policy_state=compatibility_policy_state,
-                    engine_id=snapshot.engine_id,
-                    engine_state_version=snapshot.state_version,
-                    engine_state=snapshot.state,
-                )
-                envelope = checkpoint.to_snapshot()
-                common_state = replace(
-                    envelope.common_state,
-                    compatibility_policy_state=compatibility_policy_state,
-                )
-                envelope = replace(
-                    envelope,
-                    common_state=common_state,
-                    engine=snapshot,
-                    **(
-                        {"agent_fingerprint": fingerprint}
-                        if isinstance(fingerprint, str) and fingerprint
-                        else {}
-                    ),
-                )
-            try:
-                await asyncio.wait_for(
-                    save_snapshot(envelope),
-                    timeout=timeout,
-                )
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                raise
-            except PersistenceError:
-                raise
-            except Exception as exc:
-                raise PersistenceError("checkpoint persistence failed") from exc
-            return
-        try:
-            await asyncio.wait_for(
-                store.save(context.run.run_id, context.run),
-                timeout=timeout,
-            )
-        except (asyncio.CancelledError, asyncio.TimeoutError):
-            raise
-        except PersistenceError:
-            raise
-        except Exception as exc:
-            raise PersistenceError("checkpoint persistence failed") from exc
 
     @staticmethod
     def _legacy_tool_outcome(

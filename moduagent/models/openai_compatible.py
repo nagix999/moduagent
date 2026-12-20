@@ -82,6 +82,25 @@ def _content_text(value: Any) -> str | None:
     return str(value)
 
 
+def _primary_choice(choices: Sequence[Any]) -> Mapping[str, Any] | None:
+    """Keep one candidate across the whole chat response, including SSE."""
+
+    primary = None
+    for item in choices:
+        if not isinstance(item, Mapping):
+            raise ModelProtocolError("model response contains an invalid choice")
+        # Single-choice servers sometimes omit the index. Multiple choices
+        # must be identifiable even if they arrive in a different order.
+        index = item.get("index", 0 if len(choices) == 1 else None)
+        if type(index) is not int or index < 0:
+            raise ModelProtocolError("model returned an invalid choice index")
+        if index == 0:
+            if primary is not None:
+                raise ModelProtocolError("model returned duplicate primary choices")
+            primary = item
+    return primary
+
+
 def _arguments_from_provider(value: Any) -> dict[str, Any]:
     if value is None or value == "":
         return {}
@@ -323,9 +342,9 @@ class OpenAICompatibleClient:
             if error:
                 raise ModelProtocolError("model endpoint returned an error response")
             raise ModelProtocolError("model response contains no choices")
-        choice = choices[0]
-        if not isinstance(choice, Mapping):
-            raise ModelProtocolError("model response contains an invalid choice")
+        choice = _primary_choice(choices)
+        if choice is None:
+            raise ModelProtocolError("model response contains no primary choice")
         raw_message = choice.get("message")
         if not isinstance(raw_message, Mapping):
             raise ModelProtocolError("model response choice contains no message")
@@ -425,6 +444,7 @@ class OpenAICompatibleClient:
         finish_reason: str | None = None
         metadata: dict[str, Any] = {"provider": self._provider_name()}
         saw_terminal_marker = False
+        saw_primary_choice = False
 
         async for raw_line in self.transport.stream_lines(
             self.endpoint,
@@ -476,25 +496,28 @@ class OpenAICompatibleClient:
                     (str, bytes, bytearray),
                 ):
                     raise ModelProtocolError("model returned invalid SSE choices")
-                for choice in choices:
-                    if not isinstance(choice, Mapping):
-                        raise ModelProtocolError("model returned an invalid SSE choice")
-                    if choice.get("finish_reason") is not None:
-                        finish_reason = str(choice["finish_reason"])
-                        saw_terminal_marker = True
-                    delta = choice.get("delta") or choice.get("message") or {}
-                    if not isinstance(delta, Mapping):
-                        raise ModelProtocolError(
-                            "model returned an invalid SSE message delta"
-                        )
-                    text = _content_text(delta.get("content"))
-                    if text:
-                        content_parts.append(text)
-                        yield ModelChunk(delta=text, provider_metadata=metadata)
-                    tool_calls.add(delta.get("tool_calls"))
+                choice = _primary_choice(choices)
+                if choice is None:
+                    continue
+                saw_primary_choice = True
+                if choice.get("finish_reason") is not None:
+                    finish_reason = str(choice["finish_reason"])
+                    saw_terminal_marker = True
+                delta = choice.get("delta") or choice.get("message") or {}
+                if not isinstance(delta, Mapping):
+                    raise ModelProtocolError(
+                        "model returned an invalid SSE message delta"
+                    )
+                text = _content_text(delta.get("content"))
+                if text:
+                    content_parts.append(text)
+                    yield ModelChunk(delta=text, provider_metadata=metadata)
+                tool_calls.add(delta.get("tool_calls"))
 
         if not saw_terminal_marker:
             raise ModelProtocolError("model SSE stream ended without a terminal marker")
+        if not saw_primary_choice:
+            raise ModelProtocolError("model stream contains no primary choice")
         calls = tool_calls.build()
         content = "".join(content_parts)
         message = Message.assistant(content if content or not calls else None, calls)
