@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
-import re
 import math
 import warnings
 from collections.abc import Iterable, Mapping
@@ -10,8 +7,13 @@ from dataclasses import dataclass, field, fields
 from enum import Enum
 from types import MappingProxyType
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from moduagent._descriptors import (
+    engine_configuration_fingerprint,
+    fingerprint,
+    qualified_type_name as _qualified_type_name,
+    redact_sensitive as _redact_sensitive,
+)
 from moduagent.config import AgentConfig, RetryConfig, RunLimits
 from moduagent.decision import (
     DecisionPolicy,
@@ -25,9 +27,8 @@ from moduagent.errors import CapabilityError, ConfigurationError
 from moduagent.execution import (
     EngineStateCodec,
     ExecutionEngine,
-    PlanExecutionEngine,
-    StandardExecutionEngine,
 )
+from moduagent.execution.registry import BUILTIN_ENGINE_IDS
 from moduagent.memory import (
     ConversationMemoryPolicy,
     FullConversationMemoryPolicy,
@@ -259,7 +260,7 @@ class AgentSpec:
         object.__setattr__(
             self,
             "agent_fingerprint",
-            f"sha256:{hashlib.sha256(_canonical_json(payload)).hexdigest()}",
+            fingerprint(_plain(payload)),
         )
 
     @property
@@ -524,7 +525,7 @@ def compose_agent(
             "codec": _qualified_type_name(resolved_output),
             "structured": output_schema is not None,
             "schema_fingerprint": (
-                _mapping_fingerprint(output_schema)
+                fingerprint(_plain(output_schema))
                 if output_schema is not None
                 else None
             ),
@@ -587,13 +588,6 @@ def compose_agent(
         },
         compatibility_metadata=compatibility,
     )
-    engine = execution_engine
-    if engine is None:
-        engine = (
-            PlanExecutionEngine(policy)
-            if resolved_profile.kind == "plan"
-            else StandardExecutionEngine(policy)
-        )
     runtime = RunCoordinator(
         config=config,
         model=model,
@@ -606,15 +600,10 @@ def compose_agent(
         checkpoint_store=checkpoint_store,
         conversation_memory_policy=memory_policy,
         skill_runtime=skill_runtime,
-        engine=engine,
+        engine=execution_engine,
         resolved_spec={
             **resolved_profile.to_dict(),
             "execution_profile": resolved_profile.to_dict(),
-            # Compatibility retention is an explicit lifecycle policy; the
-            # Coordinator never interprets Plan state or phase values.
-            "retain_terminal_checkpoint": (
-                resolved_profile.kind == "plan" or engine.retain_terminal_checkpoint
-            ),
         },
     )
     # Runtime owns persistence, but the immutable fingerprint is attached to
@@ -623,7 +612,7 @@ def compose_agent(
     return ResolvedAgentComposition(
         spec=spec,
         runtime=runtime,
-        engine=engine,
+        engine=runtime.engine,
         decision_policy=policy,
         tool_registry=tool_registry,
         tool_executor=tool_executor,
@@ -655,8 +644,8 @@ def _resolve_execution(
                 "engine_type": _qualified_type_name(execution_engine),
                 "state_codec": _qualified_type_name(execution_engine.state_codec),
                 "configuration": dict(execution_engine.configuration),
-                "configuration_fingerprint": _mapping_fingerprint(
-                    _redact_sensitive(execution_engine.configuration)
+                "configuration_fingerprint": engine_configuration_fingerprint(
+                    execution_engine.configuration
                 ),
                 "required_capabilities": dict(execution_engine.required_capabilities),
             },
@@ -725,7 +714,7 @@ def _validate_custom_engine(engine: ExecutionEngine[Any]) -> None:
         raise TypeError("execution_engine must implement ExecutionEngine")
     if not isinstance(engine.engine_id, str) or not engine.engine_id.strip():
         raise ConfigurationError("custom execution engine_id cannot be empty")
-    if engine.engine_id in {"standard", "plan"}:
+    if engine.engine_id in BUILTIN_ENGINE_IDS:
         raise ConfigurationError(
             f"custom execution engine_id {engine.engine_id!r} is reserved"
         )
@@ -1071,86 +1060,10 @@ def _tool_spec(tool: Tool) -> ToolSpec:
     return ToolSpec(
         name=schema.name,
         description=schema.description,
-        schema_fingerprint=_mapping_fingerprint(schema.to_dict()),
+        schema_fingerprint=fingerprint(_plain(schema.to_dict())),
         safety_profile=resolve_tool_safety_profile(tool),
         side_effect_level=getattr(tool, "side_effect_level", None),
     )
-
-
-def _mapping_fingerprint(value: Mapping[str, Any]) -> str:
-    return f"sha256:{hashlib.sha256(_canonical_json(value)).hexdigest()}"
-
-
-def _canonical_json(value: Any) -> bytes:
-    return json.dumps(
-        _plain(value),
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    ).encode("utf-8")
-
-
-def _qualified_type_name(value: Any) -> str:
-    cls = value if isinstance(value, type) else type(value)
-    return f"{cls.__module__}.{cls.__qualname__}"
-
-
-_SENSITIVE_KEYS = frozenset(
-    {
-        "api_key",
-        "apikey",
-        "access_token",
-        "auth_token",
-        "authorization",
-        "bearer",
-        "bearer_token",
-        "client_secret",
-        "cookie",
-        "credential",
-        "credentials",
-        "password",
-        "private_key",
-        "refresh_token",
-        "secret",
-        "set_cookie",
-        "token",
-    }
-)
-_SENSITIVE_SUFFIXES = (
-    "_api_key",
-    "_authorization",
-    "_credential",
-    "_credentials",
-    "_password",
-    "_private_key",
-    "_refresh_token",
-    "_secret",
-    "_token",
-)
-_HEADER_CONTAINER_KEYS = frozenset({"header", "headers", "http_headers"})
-
-
-def _redact_sensitive(value: Any, *, key: str = "") -> Any:
-    normalized_key = _normalize_key(key)
-    if _is_sensitive_key(normalized_key):
-        return "[REDACTED]"
-    if isinstance(value, Mapping):
-        if normalized_key in _HEADER_CONTAINER_KEYS:
-            return {str(item_key): "[REDACTED]" for item_key in value}
-        return {
-            str(item_key): _redact_sensitive(item, key=str(item_key))
-            for item_key, item in value.items()
-        }
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [_redact_sensitive(item) for item in value]
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, str):
-        return _redact_url_credentials(value)
-    if value is None or isinstance(value, (int, float, bool)):
-        return value
-    return f"<{_qualified_type_name(value)}>"
 
 
 def _model_identity(model: ModelClient) -> dict[str, Any]:
@@ -1167,55 +1080,6 @@ def _model_identity(model: ModelClient) -> dict[str, Any]:
         if isinstance(value, Mapping) and value:
             identity[attribute] = dict(value)
     return _redact_sensitive(identity)
-
-
-def _normalize_key(value: str) -> str:
-    text = re.sub(r"(?<!^)(?=[A-Z])", "_", str(value).strip())
-    return text.lower().replace("-", "_").replace(" ", "_")
-
-
-def _is_sensitive_key(normalized_key: str) -> bool:
-    return normalized_key in _SENSITIVE_KEYS or normalized_key.endswith(
-        _SENSITIVE_SUFFIXES
-    )
-
-
-def _redact_url_credentials(value: str) -> str:
-    """Remove URL userinfo and credential-like query parameters."""
-
-    if "://" not in value:
-        return value
-    try:
-        parsed = urlsplit(value)
-    except ValueError:
-        return value
-    if not parsed.scheme or not parsed.netloc:
-        return value
-    host = parsed.hostname or ""
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    port = f":{parsed.port}" if parsed.port is not None else ""
-    netloc = f"{host}{port}"
-    if parsed.username is not None or parsed.password is not None:
-        netloc = f"[REDACTED]@{netloc}"
-    query = urlencode(
-        [
-            (
-                query_key,
-                (
-                    "[REDACTED]"
-                    if _is_sensitive_key(_normalize_key(query_key))
-                    else query_value
-                ),
-            )
-            for query_key, query_value in parse_qsl(
-                parsed.query,
-                keep_blank_values=True,
-            )
-        ],
-        doseq=True,
-    )
-    return urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
 
 
 def _freeze_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:

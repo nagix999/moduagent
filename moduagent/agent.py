@@ -26,7 +26,7 @@ from moduagent.definitions import (
 )
 from moduagent.decision import DecisionPolicy, LLMPlanGenerator
 from moduagent.errors import ConfigurationError
-from moduagent.execution import ExecutionEngine
+from moduagent.execution import ExecutionEngine, ExecutionRegistry
 from moduagent.memory import ConversationMemoryPolicy
 from moduagent.models import ModelClient
 from moduagent.observability import DiagnosticSink, EventSink
@@ -58,7 +58,8 @@ class Agent:
         instructions: str,
         name: str = "agent",
         tools: Iterable[Tool] = (),
-        execution: Literal["standard", "plan"] | ExecutionProfile = "standard",
+        execution: str | ExecutionProfile = "standard",
+        execution_registry: ExecutionRegistry | None = None,
         output: type[BaseModel] | OutputCodec | None = None,
         limits: RunLimits | None = None,
         retry: RetryConfig | None = None,
@@ -90,9 +91,9 @@ class Agent:
         This is an additive convenience API. It resolves to the same
         :class:`AgentConfig`, execution profiles, output codecs, and runtime as
         the full constructor. The most common persistence and observability
-        components are accepted directly. Applications that need custom
-        planners or planning models, detailed Tool recovery, decision policies,
-        or execution engines should continue to use :class:`Agent` directly.
+        components are accepted directly. For a named custom engine, pass
+        its ID as execution and supply an application-owned execution_registry.
+        Use the full constructor to inject an engine instance directly.
         """
 
         if memory is not None and context_memory is not None:
@@ -108,8 +109,9 @@ class Agent:
             limits if limits is not None else resolved_profile.default_limits
         )
         resolved_retry = retry if retry is not None else RetryConfig()
-        execution_profile = _quick_execution_profile(
+        execution_profile, execution_engine = _quick_execution(
             execution,
+            registry=execution_registry,
             model=model,
             limits=resolved_limits,
         )
@@ -129,6 +131,7 @@ class Agent:
             model=model,
             tools=tools,
             execution_profile=execution_profile,
+            execution_engine=execution_engine,
             output_codec=output_codec,
             conversation_store=conversation_store,
             checkpoint_store=checkpoint_store,
@@ -859,27 +862,34 @@ class Agent:
         )
 
 
-def _quick_execution_profile(
-    execution: Literal["standard", "plan"] | ExecutionProfile,
+def _quick_execution(
+    execution: str | ExecutionProfile,
     *,
+    registry: ExecutionRegistry | None,
     model: ModelClient,
     limits: RunLimits,
-) -> ExecutionProfile:
+) -> tuple[ExecutionProfile | None, ExecutionEngine[Any] | None]:
+    if registry is not None and not isinstance(registry, ExecutionRegistry):
+        raise TypeError("execution_registry must be an ExecutionRegistry")
+    if isinstance(execution, (StandardExecutionProfile, PlanExecutionProfile)):
+        return execution, None
+    if not isinstance(execution, str):
+        raise TypeError("execution must be an engine ID or an execution profile")
     if execution == "standard":
-        return StandardExecutionProfile()
+        return StandardExecutionProfile(), None
     if execution == "plan":
-        return PlanExecutionProfile(
+        profile = PlanExecutionProfile(
             LLMPlanGenerator(model, max_steps=limits.max_steps),
             max_step_attempts=limits.max_step_attempts,
             max_replans=limits.max_replans,
         )
-    if isinstance(execution, (StandardExecutionProfile, PlanExecutionProfile)):
-        return execution
-    if isinstance(execution, str):
+        return profile, None
+    if registry is None:
         raise ValueError(
-            "execution must be 'standard', 'plan', or an execution profile"
+            "execution must be 'standard', 'plan', or an execution profile "
+            "unless an execution_registry is provided"
         )
-    raise TypeError("execution must be 'standard', 'plan', or an execution profile")
+    return None, registry.create(execution)
 
 
 def _quick_output_codec(

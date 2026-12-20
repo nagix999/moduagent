@@ -30,6 +30,22 @@ except ImportError:  # pragma: no cover - exercised only during staggered upgrad
 StateT = TypeVar("StateT")
 
 
+def _check_policy_adapter(policy: object, protocol: type) -> None:
+    """Accept legacy proxies that forward a method-only policy protocol."""
+    if isinstance(policy, protocol):
+        return
+    # Python 3.12+ checks runtime protocols using static attribute lookup.
+    # A proxy may provide all required methods through __getattr__ instead.
+    methods = [
+        name
+        for name, member in vars(protocol).items()
+        if not name.startswith("_") and callable(member)
+    ]
+    valid = all(callable(getattr(policy, name, None)) for name in methods)
+    if not methods or not valid:
+        raise TypeError(f"policy must implement {protocol.__name__}")
+
+
 class DurableBoundary(str, Enum):
     """Stable points at which an Engine requests a durable snapshot."""
 
@@ -115,6 +131,8 @@ class EngineContext:
     stream_model: bool = False
     resolved_spec: Mapping[str, Any] = field(default_factory=dict)
     model_capabilities: ModelCapabilities = field(default_factory=ModelCapabilities)
+    # Direct EngineContext users historically decode from text alone.
+    output_replay_fields: tuple[str, ...] | None = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.run, RunContext):
@@ -217,8 +235,31 @@ class FinalizationResult:
             raise TypeError("persisted must be a bool")
 
 
+class _ModelInvoker(Protocol):
+    """Model operations used by the shared model turn."""
+
+    async def request_model(
+        self,
+        context: EngineContext,
+        request: ModelRequest,
+        *,
+        phase: str,
+    ) -> ModelResponse: ...
+
+    def stream_model(
+        self,
+        context: EngineContext,
+        request: ModelRequest,
+        *,
+        phase: str,
+        delta_event_type: EventType | None = EventType.MODEL_DELTA,
+        delta_visibility: EventVisibility = EventVisibility.PUBLIC,
+        delta_data: Mapping[str, Any] | None = None,
+    ) -> AsyncIterator[ModelChunk]: ...
+
+
 @runtime_checkable
-class ExecutionServices(Protocol):
+class ExecutionServices(_ModelInvoker, Protocol):
     """Engine-neutral operational services.
 
     Implementations own provider calls, Tool execution, persistence and sink
@@ -255,25 +296,6 @@ class ExecutionServices(Protocol):
         skill_phase: str | None,
         protected_from: int | None = None,
     ) -> ModelRequest: ...
-
-    async def request_model(
-        self,
-        context: EngineContext,
-        request: ModelRequest,
-        *,
-        phase: str,
-    ) -> ModelResponse: ...
-
-    def stream_model(
-        self,
-        context: EngineContext,
-        request: ModelRequest,
-        *,
-        phase: str,
-        delta_event_type: EventType | None = EventType.MODEL_DELTA,
-        delta_visibility: EventVisibility = EventVisibility.PUBLIC,
-        delta_data: Mapping[str, Any] | None = None,
-    ) -> AsyncIterator[ModelChunk]: ...
 
     async def execute_tool_batch(
         self,
@@ -441,6 +463,16 @@ class CodecBackedEngine(Generic[StateT]):
                 f"Engine state cannot be resumed: {type(exc).__name__}"
             )
         return ResumeValidation.accepted()
+
+    async def _checkpoint_initial(
+        self, context: EngineContext, state: StateT, services: ExecutionServices
+    ) -> None:
+        # Standalone engines still write their initial state. RunLifecycle
+        # writes it once, after initialize() has returned and set its marker.
+        if getattr(services, "owns_initial_checkpoint", False) is not True:
+            await self._checkpoint(
+                context, state, services, DurableBoundary.INITIALIZED
+            )
 
     async def _checkpoint(
         self,

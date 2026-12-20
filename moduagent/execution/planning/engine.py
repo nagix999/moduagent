@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Mapping, Sequence
-from dataclasses import replace
 from typing import Any, Protocol, runtime_checkable
 
 from moduagent.decision import DecisionKind, ExecutionDecision
@@ -15,14 +14,20 @@ from moduagent.decision.planning import (
     _STEP_VALIDATION_CODES,
     _STEP_VALIDATION_LOCATIONS,
 )
+from moduagent.execution._finalization import (
+    FinalAnswer,
+    finalize_staged,
+    replay_answer,
+)
+from moduagent.execution._model_turn import model_turn
 from moduagent.execution.base import (
+    _check_policy_adapter,
     CodecBackedEngine,
     DurableBoundary,
     EngineContext,
     EngineEmission,
     EngineOutcome,
     ExecutionServices,
-    FinalizationResult,
 )
 from moduagent.execution.planning.recovery import (
     ToolRecoveryController,
@@ -143,6 +148,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
 
     engine_id = "plan"
     state_version = 1
+    retain_terminal_checkpoint = True
 
     def __init__(
         self,
@@ -150,8 +156,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
         *,
         recovery_controller: ToolRecoveryController | None = None,
     ) -> None:
-        if not isinstance(policy, PlanPolicyAdapter):
-            raise TypeError("policy must implement PlanPolicyAdapter")
+        _check_policy_adapter(policy, PlanPolicyAdapter)
         if recovery_controller is not None and not isinstance(
             recovery_controller,
             ToolRecoveryController,
@@ -193,12 +198,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 visibility=EventVisibility.INTERNAL,
             ),
         )
-        await self._checkpoint(
-            context,
-            state,
-            services,
-            DurableBoundary.INITIALIZED,
-        )
+        await self._checkpoint_initial(context, state, services)
         return state
 
     async def execute(
@@ -242,7 +242,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 content = state.finalization.response
                 if content is None:
                     raise RuntimeError("DONE Plan state has no final response")
-                response = ModelResponse(Message.assistant(content))
+                response = replay_answer(context, content)
                 yield EngineEmission(
                     outcome=self._outcome(
                         state,
@@ -323,12 +323,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 continue
 
             if state.phase is PlanExecutionPhase.FINALIZE:
-                async for emission in self._finalize(
-                    context,
-                    state,
-                    services,
-                ):
-                    yield emission
+                yield await self._finalize(context, state, services)
                 return
 
             step = state.current_step
@@ -388,12 +383,14 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                     services,
                     DurableBoundary.BEFORE_MODEL,
                 )
-                response = await self._model_turn(
+                turn = await model_turn(
                     context,
                     services,
                     request,
                     phase="step_result" if extracting else "act",
+                    internal_event=EventType.STEP_MODEL_DELTA,
                 )
+                response = turn.response
                 calls = tuple(response.tool_calls or response.message.tool_calls)
                 context.run.add_internal_message(
                     Message.assistant(
@@ -928,51 +925,13 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
             DurableBoundary.AFTER_TOOL_OUTCOME,
         )
 
-    async def _model_turn(
-        self,
-        context: EngineContext,
-        services: ExecutionServices,
-        request: ModelRequest,
-        *,
-        phase: str,
-    ) -> ModelResponse:
-        response: ModelResponse | None = None
-        if context.stream_model:
-            async for chunk in services.stream_model(
-                context,
-                request,
-                phase=phase,
-                delta_event_type=EventType.STEP_MODEL_DELTA,
-                delta_visibility=EventVisibility.INTERNAL,
-                delta_data={"step": context.run.step},
-            ):
-                if chunk.response is not None:
-                    response = chunk.response
-        else:
-            response = await services.request_model(
-                context,
-                request,
-                phase=phase,
-            )
-        if response is None:
-            raise RuntimeError("Plan model invocation ended without a response")
-        return response
-
     async def _finalize(
         self,
         context: EngineContext,
         state: PlanEngineState,
         services: ExecutionServices,
-    ) -> AsyncIterator[EngineEmission]:
-        buffered_deltas: tuple[str, ...] = ()
-        finalized: FinalizationResult
-        if state.finalization.response is None:
-            await self._checkpoint(
-                context,
-                state,
-                services,
-                DurableBoundary.FINALIZATION_STARTED,
-            )
+    ) -> EngineEmission:
+        async def prepare() -> ModelRequest:
             self._sync_legacy(context, state)
             payload = self.policy.finalization_payload(context.run)
             request = ModelRequest(
@@ -985,99 +944,36 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 output_schema=services.output_schema(context),
                 options=self._model_options(context, has_tools=False),
             )
-            request = await services.prepare_model_request(
+            return await services.prepare_model_request(
                 context,
                 request,
                 phase="finalize",
                 skill_phase="finalize",
                 protected_from=0,
             )
-            finalized = await services.finalize(
-                context,
-                request,
-                phase="finalize",
-            )
-            buffered_deltas = finalized.buffered_deltas
-            self._sync_legacy(context, state)
-            self.policy.record_final_response(
-                context.run,
-                finalized.content,
-                persisted=False,
-            )
-            state = self._pull_state(context, state)
-            await self._checkpoint(
-                context,
-                state,
-                services,
-                DurableBoundary.FINALIZATION_RESPONSE,
-            )
-        else:
-            response = ModelResponse(Message.assistant(state.finalization.response))
-            finalized = FinalizationResult(
-                response=response,
-                output=services.decode_output(context, response),
-                content=state.finalization.response,
-                persisted=state.finalization.persisted,
-            )
 
-        content = state.finalization.response
-        if content is None:
-            raise RuntimeError("finalization did not record a stable response")
-        if not state.finalization.persisted:
-            finalized = await services.persist_finalization(
-                context,
-                finalized,
-            )
-            if finalized.content != content or not finalized.persisted:
-                raise RuntimeError(
-                    "finalization persistence did not confirm the response"
+        async def save(boundary: DurableBoundary, answer: FinalAnswer) -> None:
+            if answer.content is not None:
+                self._sync_legacy(context, state)
+                self.policy.record_final_response(
+                    context.run,
+                    answer.content,
+                    persisted=answer.persisted,
+                    emitted=answer.emitted,
                 )
-            self._sync_legacy(context, state)
-            self.policy.record_final_response(
-                context.run,
-                content,
-                persisted=True,
-            )
-            state = self._pull_state(context, state)
-            await self._checkpoint(
-                context,
-                state,
-                services,
-                DurableBoundary.FINALIZATION_PERSISTED,
-            )
+                self._pull_state(context, state)
+            await self._checkpoint(context, state, services, boundary)
 
-        emit = not state.finalization.emitted
-        if emit:
-            self._sync_legacy(context, state)
-            self.policy.record_final_response(
-                context.run,
-                content,
-                persisted=True,
-                emitted=True,
-            )
-            state = self._pull_state(context, state)
-            await self._checkpoint(
-                context,
-                state,
-                services,
-                DurableBoundary.FINALIZATION_EMITTED,
-            )
-        if emit:
-            await services.emit_finalization(
-                context,
-                replace(
-                    finalized,
-                    buffered_deltas=buffered_deltas,
-                    persisted=True,
-                ),
-                phase="finalize",
-            )
-        yield EngineEmission(
-            outcome=self._outcome(
-                state,
-                FinishReason.COMPLETED,
-                output=finalized.output,
-            )
+        final = state.finalization
+        output = await finalize_staged(
+            context,
+            services,
+            previous=FinalAnswer(final.response, final.persisted, final.emitted),
+            prepare=prepare,
+            save=save,
+        )
+        return EngineEmission(
+            outcome=self._outcome(state, FinishReason.COMPLETED, output=output)
         )
 
     def _step_messages(

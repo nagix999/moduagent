@@ -27,6 +27,7 @@ from moduagent.execution.planning import (
     ToolRecoveryDecisionKind,
     ToolRecoveryState,
 )
+from moduagent.execution.registry import ExecutionRegistry
 from moduagent.execution.standard import (
     StandardEngineState,
     StandardExecutionEngine,
@@ -45,6 +46,7 @@ __all__ = [
     "EngineStateCodec",
     "ExecutionBudget",
     "ExecutionEngine",
+    "ExecutionRegistry",
     "ExecutionServices",
     "FinalizationResult",
     "PlanEngineState",

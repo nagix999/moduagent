@@ -195,7 +195,11 @@ def test_performance_microbenchmark_emits_stable_json_schema() -> None:
         "no_checkpoint+composite",
         "no_checkpoint+noop",
     }
-    assert configurations["no_checkpoint+noop"]["state_encode_calls"] == 0
-    assert configurations["no_checkpoint+composite"]["state_encode_calls"] == 0
-    assert configurations["checkpoint+noop"]["state_encode_calls"] > 0
-    assert configurations["checkpoint+composite"]["state_encode_calls"] > 0
+    # A completed direct response keeps its recovery barrier, and does not
+    # serialize a second initialized state. Run this for both sink types.
+    for key, stats in configurations.items():
+        enabled = key.startswith("checkpoint+")
+        assert stats["runs"] == stats["model_calls"] == 1
+        assert stats["checkpoint_saves"] == (4 if enabled else 0)
+        assert stats["checkpoint_deletes"] == (1 if enabled else 0)
+        assert stats["state_encode_calls"] == (3 if enabled else 0)

@@ -64,6 +64,7 @@ from moduagent.delegation import (
     StoreBackedBudgetLedger,
 )
 from moduagent.errors import AgentRunError
+from moduagent.execution import ExecutionRegistry
 from moduagent.decision import (
     DecisionKind,
     DecisionPolicy,
@@ -426,6 +427,7 @@ __all__ = [
     "EventType",
     "EventVisibility",
     "EngineSnapshot",
+    "ExecutionRegistry",
     "ExecutionState",
     "ExecutionDecision",
     "ExplicitSkillSelector",

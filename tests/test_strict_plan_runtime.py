@@ -1064,7 +1064,19 @@ def test_finalize_failure_resume_does_not_repeat_act_or_tool_execution() -> None
     asyncio.run(scenario())
 
 
-def test_done_checkpoint_resume_does_not_call_model_or_duplicate_final() -> None:
+@pytest.mark.parametrize("rich", [False, True])
+def test_done_checkpoint_resume_does_not_call_model_or_duplicate_final(rich) -> None:
+    class Codec:
+        replay_fields = ("finish_reason",)
+
+        def schema(self):
+            return None
+
+        def decode(self, response):
+            return response.message.content, response.finish_reason
+
+    expected = ("최종 답변", "stop") if rich else "최종 답변"
+
     async def scenario() -> None:
         step_result = _step_result(
             "inspect",
@@ -1074,7 +1086,7 @@ def test_done_checkpoint_resume_does_not_call_model_or_duplicate_final() -> None
         model = CompleteScriptedModel(
             [
                 ModelResponse(Message.assistant(step_result)),
-                ModelResponse(Message.assistant("최종 답변")),
+                ModelResponse(Message.assistant("최종 답변"), finish_reason="stop"),
             ]
         )
         checkpoints = InMemoryCheckpointStore()
@@ -1082,6 +1094,7 @@ def test_done_checkpoint_resume_does_not_call_model_or_duplicate_final() -> None
         agent = Agent(
             config=AgentConfig("strict-done-resume", "정확히 답한다."),
             model=model,
+            output_codec=Codec() if rich else None,
             decision_policy=PlanAndExecutePolicy(
                 StaticPlanGenerator(
                     [
@@ -1105,7 +1118,7 @@ def test_done_checkpoint_resume_does_not_call_model_or_duplicate_final() -> None
         checkpoint = await checkpoints.load(completed.run_id)
 
         assert completed.finish_reason is FinishReason.COMPLETED
-        assert completed.output == "최종 답변"
+        assert completed.output == expected
         assert checkpoint is not None
         checkpoint_state = checkpoint.execution_state
         assert checkpoint_state["phase"] == "done"
@@ -1118,7 +1131,7 @@ def test_done_checkpoint_resume_does_not_call_model_or_duplicate_final() -> None
         )
 
         assert resumed.finish_reason is FinishReason.COMPLETED
-        assert resumed.output == "최종 답변"
+        assert resumed.output == expected
         assert resumed.messages == completed.messages
         assert len(model.requests) == 2
         assert await conversations.load("strict-done-resume") == stored_before_resume
