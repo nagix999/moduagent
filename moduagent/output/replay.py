@@ -29,9 +29,7 @@ def replay_fields(codec: OutputCodec) -> tuple[str, ...] | None:
     return tuple(key for key in _SUPPORTED if key in fields)
 
 
-def capture_fields(
-    response: ModelResponse, fields: tuple[str, ...]
-) -> dict[str, Any]:
+def capture_fields(response: ModelResponse, fields: tuple[str, ...]) -> dict[str, Any]:
     extra: dict[str, Any] = {}
     if "finish_reason" in fields:
         extra["finish_reason"] = response.finish_reason
