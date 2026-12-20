@@ -2,17 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import hashlib
-import json
-import re
 import uuid
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from dataclasses import replace
-from enum import Enum
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from moduagent._descriptors import engine_configuration_fingerprint
 from moduagent.errors import (
     CheckpointNotFoundError,
     ConfigurationError,
@@ -59,110 +55,6 @@ from moduagent.runtime.services import RuntimeServices
 
 
 _RUN_ID_METADATA_KEY = "moduagent.run_id"
-_DESCRIPTOR_SENSITIVE_KEYS = frozenset(
-    {
-        "api_key",
-        "apikey",
-        "access_token",
-        "auth_token",
-        "authorization",
-        "bearer",
-        "bearer_token",
-        "client_secret",
-        "cookie",
-        "credential",
-        "credentials",
-        "password",
-        "private_key",
-        "refresh_token",
-        "secret",
-        "set_cookie",
-        "token",
-    }
-)
-_DESCRIPTOR_SENSITIVE_SUFFIXES = (
-    "_api_key",
-    "_authorization",
-    "_credential",
-    "_credentials",
-    "_password",
-    "_private_key",
-    "_refresh_token",
-    "_secret",
-    "_token",
-)
-_DESCRIPTOR_HEADER_KEYS = frozenset({"header", "headers", "http_headers"})
-
-
-def _normalize_descriptor_key(value: str) -> str:
-    text = re.sub(r"(?<!^)(?=[A-Z])", "_", str(value).strip())
-    return text.lower().replace("-", "_").replace(" ", "_")
-
-
-def _descriptor_plain(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(key): _descriptor_plain(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_descriptor_plain(item) for item in value]
-    if isinstance(value, Enum):
-        return value.value
-    return value
-
-
-def _redact_descriptor(value: Any, *, key: str = "") -> Any:
-    normalized = _normalize_descriptor_key(key)
-    sensitive = normalized in _DESCRIPTOR_SENSITIVE_KEYS or normalized.endswith(
-        _DESCRIPTOR_SENSITIVE_SUFFIXES
-    )
-    if sensitive:
-        return "[REDACTED]"
-    if isinstance(value, Mapping):
-        if normalized in _DESCRIPTOR_HEADER_KEYS:
-            return {str(item_key): "[REDACTED]" for item_key in value}
-        return {
-            str(item_key): _redact_descriptor(item, key=str(item_key))
-            for item_key, item in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        return [_redact_descriptor(item) for item in value]
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, str):
-        try:
-            parsed = urlsplit(value)
-        except ValueError:
-            return value
-        if not parsed.scheme or not parsed.netloc:
-            return value
-        hostname = parsed.hostname or ""
-        if ":" in hostname and not hostname.startswith("["):
-            hostname = f"[{hostname}]"
-        port = f":{parsed.port}" if parsed.port is not None else ""
-        netloc = f"{hostname}{port}"
-        query = urlencode(
-            [
-                (
-                    query_key,
-                    (
-                        "[REDACTED]"
-                        if (
-                            _normalize_descriptor_key(query_key)
-                            in _DESCRIPTOR_SENSITIVE_KEYS
-                            or _normalize_descriptor_key(query_key).endswith(
-                                _DESCRIPTOR_SENSITIVE_SUFFIXES
-                            )
-                        )
-                        else query_value
-                    ),
-                )
-                for query_key, query_value in parse_qsl(
-                    parsed.query,
-                    keep_blank_values=True,
-                )
-            ]
-        )
-        return urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
-    return value
 
 
 class AgentRuntime(_RuntimeSupport):
@@ -665,14 +557,9 @@ class AgentRuntime(_RuntimeSupport):
             return
         expected_fingerprint = details.get("configuration_fingerprint")
         if isinstance(expected_fingerprint, str):
-            encoded = json.dumps(
-                _redact_descriptor(_descriptor_plain(self.engine.configuration)),
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-                default=str,
-            ).encode("utf-8")
-            current_fingerprint = f"sha256:{hashlib.sha256(encoded).hexdigest()}"
+            current_fingerprint = engine_configuration_fingerprint(
+                self.engine.configuration
+            )
             if current_fingerprint != expected_fingerprint:
                 raise ConfigurationError(
                     "execution Engine configuration changed after Agent composition"

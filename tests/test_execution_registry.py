@@ -175,3 +175,20 @@ def test_deadline_cancels_engine_and_releases_session(example, phase):
         assert await agent.ask("one two", session_id="s") == "2"
 
     asyncio.run(scenario())
+
+
+def test_engine_url_is_normalized_identically_at_composition_and_execution(example):
+    class Routed(example["WordCountEngine"]):
+        def __init__(self):
+            self.configuration = {
+                "route": "https://demo@node.example.invalid/job?mode=normal",
+            }
+
+    registry = ExecutionRegistry()
+    registry.register("word-count", Routed)
+    agent = _agent(example, registry)
+    assert "demo@" not in str(agent.inspect().to_dict())
+    assert asyncio.run(agent.ask("one two")) == "2"
+    agent.engine.configuration["route"] = "https://node.example.invalid/changed"
+    with pytest.raises(ConfigurationError, match="configuration changed"):
+        asyncio.run(agent.ask("one"))
