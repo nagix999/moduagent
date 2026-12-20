@@ -16,19 +16,71 @@
 이 확장에는 코디네이터에 공급자 이름이나 도구 이름에 따른 분기를 추가할 필요가 없습니다.
 새 엔진의 상태 형식을 바꿀 때는 버전과 이전 상태의 복원 방법도 함께 결정합니다.
 
+## 실행 구조
+
+[RunCoordinator](../moduagent/runtime/coordinator.py)는 실행마다 [RuntimeServices](../moduagent/runtime/services.py)를 만듭니다.
+엔진은 `ExecutionServices` 인터페이스를 통해 작업을 요청합니다. 실선은 호출 관계이고 점선은 이벤트 전달 경로입니다.
+
+```mermaid
+flowchart TD
+    A[Agent] --> C[RunCoordinator]
+    C --> L[RunLifecycle]
+    C --> D[drive_engine]
+    L -->|초기화 또는 복원| E[ExecutionEngine]
+    D -->|실행| E
+    E --> S[RuntimeServices]
+    S -.-> H[ServiceEvents]
+    H -.-> X[EventDispatcher]
+    H -.-> Q[EventBuffer]
+    Q -.-> D
+    C -.->|종료 이벤트| X
+```
+
+[RunLifecycle](../moduagent/runtime/_lifecycle.py)은 엔진의 초기화, 상태 복원과 중단 시 저장을 관리합니다.
+저장된 실행을 복원하는 중에 호환성 검사나 디코딩이 실패하면 이전 체크포인트를 덮어쓰지 않습니다.
+[drive_engine](../moduagent/runtime/_engine_driver.py)은 엔진 출력과 대기 중인 이벤트를 처리하고
+실행 결과가 정확히 하나인지 검사합니다. 코디네이터가 실행 종료 이벤트를 발행합니다.
+
 ## 공통 동작을 바꿀 때
 
-- [model_turn](../moduagent/execution/_model_turn.py)은 일반 호출과 스트림을 같은 응답 형식으로 돌려줍니다.
-  재시도와 사용량 계산은 [RuntimeServices](../moduagent/runtime/services.py)가 담당합니다.
-- [finalize_staged](../moduagent/execution/_finalization.py)는 최종 응답을 별도로 생성할 때 사용합니다.
-  [Standard](../moduagent/execution/standard.py)와 [Plan](../moduagent/execution/planning/engine.py)은
-  요청을 만드는 함수와 진행 상태를 저장하는 함수를 제공합니다. 복원한 응답이 있으면 요청 준비도 건너뜁니다.
-- [CheckpointWriter](../moduagent/runtime/_checkpoint_writer.py)는 실행마다 하나씩 생성됩니다.
-  정상 실행과 중단 처리에 같은 저장 경로를 씁니다. 저장에 실패하면 이전 체크포인트만으로
-  재개를 권하지 않습니다. 기록된 상태가 자동 재개를 허용하는지도 함께 확인합니다.
-- [drive_engine](../moduagent/runtime/_engine_driver.py)은 서비스 이벤트와 엔진 결과를 순서대로 처리합니다.
-  엔진은 결과를 정확히 한 번 반환해야 합니다. [RunCoordinator](../moduagent/runtime/coordinator.py)가
-  실행 종료 이벤트를 발행하고 중단 시 정리를 담당합니다.
+서비스는 실행 단위로 만들어집니다. 아래 그림은 주요 의존 관계를 보여 줍니다.
+
+```mermaid
+flowchart TD
+    S[RuntimeServices] --> M[MemoryService]
+    S --> F[FinalizationService]
+    S --> B[ModelService]
+    S --> T[ToolService]
+    S --> P[PersistenceService]
+    F -->|최종 응답 생성| B
+    B --> G[RunProgress]
+    T --> G
+    B -->|호출 전 기록| P
+    T -->|실행 전 기록| P
+    P --> W[CheckpointWriter]
+```
+
+| 변경하려는 규칙 | 구현 위치 | 지켜야 할 동작 |
+| --- | --- | --- |
+| 모델 호출, 재시도, 사용량 | [ModelService](../moduagent/runtime/_services/models.py) | 일반 호출과 스트림에 같은 시도 한도를 적용합니다. 공급자에게서 첫 텍스트 조각을 받은 후에는 다시 시도하지 않습니다. |
+| 도구 실행, 위임, 결과 기록 | [ToolService](../moduagent/runtime/_services/tools.py) | 호출 권한과 범위를 확인하고, 체크포인트를 사용할 때는 실행 의도를 먼저 기록합니다. |
+| 요청에 포함할 대화와 Skill | [MemoryService](../moduagent/runtime/_services/memory.py) | 보호할 메시지 범위를 유지하고 요약에 쓴 모델 사용량을 중복 계산하지 않습니다. |
+| 출력 검증과 최종 응답 공개 | [FinalizationService](../moduagent/runtime/_services/finalization.py) | 단계별 최종 응답은 대화 저장을 확인한 뒤 공개합니다. |
+| 저장 순서 | [PersistenceService](../moduagent/runtime/_services/persistence.py) | 실행 상태를 기록하기 전에 이벤트 순번을 예약하고 저장 성공 후에만 완료 이벤트를 보냅니다. |
+| 저장소 호환성과 재개 가능 여부 | [CheckpointWriter](../moduagent/runtime/_checkpoint_writer.py) | 쓰기 실패 시 이전 스냅샷만으로 재개를 권하지 않습니다. |
+| 실행 한도와 진행 여부 | [RunProgress](../moduagent/runtime/_services/progress.py) | 모델과 도구가 같은 실행의 진행 상태를 공유합니다. 다른 실행의 한도와 분리합니다. |
+| 오류 기록 | [FailureRecorder](../moduagent/runtime/_services/diagnostics.py) | 진단 기록 실패가 원래 오류를 가리지 않아야 합니다. |
+| 스트림 대기열과 이벤트 필드 | [ServiceEvents와 EventBuffer](../moduagent/runtime/_services/events.py) | 도구 인자를 걸러 내고 소비자가 느릴 때 대기열 크기를 제한합니다. |
+| 이벤트 순번과 외부 수신자 | [EventDispatcher](../moduagent/runtime/_event_dispatcher.py) | 실행별로 순번과 발행 기록을 관리합니다. 실행 종료 시 해당 실행의 대기열과 작업만 해제합니다. |
+
+예를 들어 모델의 일시적 오류 처리 방식을 바꿀 때는 먼저 `ModelService._invoke`와
+재시도 설정을 확인합니다. 일반 요청, 스트리밍, 보조 모델 호출이 이 경로를 공유합니다.
+엔진의 요청 순서와 프롬프트는 [Standard](../moduagent/execution/standard.py)와
+[Plan](../moduagent/execution/planning/engine.py)에 남아 있습니다.
+
+두 엔진은 [model_turn](../moduagent/execution/_model_turn.py)으로 응답 형식을 통일합니다.
+최종 답변을 별도로 생성할 때는 [finalize_staged](../moduagent/execution/_finalization.py)가
+생성, 대화 저장, 공개 순서를 결정합니다. 복원된 응답이 있으면 모델 요청 준비도 건너뜁니다.
 
 ## 응답 공개와 복구
 
@@ -50,7 +102,7 @@
 ## 회귀 테스트
 
 ```bash
-python -m pytest -q tests/test_response_lifecycle.py tests/test_coordinator_v04.py tests/test_models.py
+python -m pytest -q tests/test_runtime_service_boundaries.py tests/test_response_lifecycle.py tests/test_coordinator_v04.py tests/test_models.py
 ```
 
 응답을 대화에 추가한 직후의 체크포인트를 새 에이전트에 복원하는 테스트가 포함됩니다.

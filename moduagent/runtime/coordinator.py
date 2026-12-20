@@ -9,7 +9,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
@@ -32,16 +32,10 @@ from moduagent.errors import (
     ToolRecoveryError,
     ToolValidationError,
 )
-from moduagent.execution.base import (
-    DurableBoundary,
-    EngineContext,
-    EngineOutcome,
-    EngineSnapshot,
-    ExecutionEngine,
-)
+from moduagent.execution.base import EngineContext, EngineOutcome, ExecutionEngine
 from moduagent.execution.standard import StandardExecutionEngine
 from moduagent.delegation.budget import BudgetExceeded
-from moduagent.messages import FinishReason, Message, MessageRole
+from moduagent.messages import FinishReason, Message
 from moduagent.memory import (
     ConversationMemoryOverflowError,
     MemoryIntegrityError,
@@ -51,26 +45,19 @@ from moduagent.models import (
     ModelOutputIncompleteError,
     classify_model_error,
 )
-from moduagent.observability._background import run_in_daemon_thread
-from moduagent.observability.sinks import (
-    _event_sink_is_noop,
-    _event_sink_requires_coordinator_copy,
-)
 from moduagent.persistence import RunCheckpoint, RunSnapshot
 from moduagent.persistence.snapshot import identity_scope_digest
-from moduagent.runtime._engine_driver import TERMINAL_EVENT_TYPES, drive_engine
+from moduagent.runtime._engine_driver import drive_engine
+from moduagent.runtime._event_dispatcher import EventDispatcher
+from moduagent.runtime._lifecycle import RunLifecycle
+from moduagent.runtime._services.memory import normalize_skill_resource_messages
 from moduagent.runtime.context import (
     AgentResult,
     RunContext,
     RunRequest,
     RunStatus,
 )
-from moduagent.runtime.events import (
-    AgentEvent,
-    EventPublisher,
-    EventType,
-    EventVisibility,
-)
+from moduagent.runtime.events import AgentEvent, EventPublisher, EventType
 from moduagent.runtime.metadata import is_runtime_owned_metadata_key
 from moduagent.runtime.model_guard import (
     ModelGuardTripped,
@@ -79,12 +66,10 @@ from moduagent.runtime.model_guard import (
 )
 from moduagent.runtime.runtime import AgentRuntime
 from moduagent.runtime.services import RuntimeServices
-from moduagent.skills.tools import SKILL_RESOURCE_TOOL_NAMES
 
 
 _RUN_ID_METADATA_KEY = "moduagent.run_id"
 _ENGINE_SNAPSHOT_POLICY_KEY = "_moduagent_engine_snapshot"
-_ENGINE_INITIALIZED_POLICY_KEY = "_moduagent_engine_initialized"
 _NON_RESUMABLE_GUARD_REASONS = frozenset(
     {
         FinishReason.MAX_MODEL_TURNS,
@@ -110,17 +95,6 @@ _STEP_VALIDATION_CODES = frozenset(
     }
 )
 _STEP_VALIDATION_LOCATIONS = frozenset({"act", "step_result", "step_validator"})
-_PUBLIC_STREAM_EVENT_TYPES = frozenset(
-    {
-        EventType.MODEL_DELTA,
-        EventType.FINAL_DELTA,
-        *TERMINAL_EVENT_TYPES,
-    }
-)
-_EVENT_SINK_TIMEOUT_SECONDS = 0.25
-_EVENT_SINK_MIN_DRAIN_SECONDS = 1.0
-_EVENT_SINK_MAX_DRAIN_SECONDS = 15.0
-_EVENT_SINK_QUEUE_MAX_SIZE = 1_024
 _DESCRIPTOR_SENSITIVE_KEYS = frozenset(
     {
         "api_key",
@@ -155,17 +129,6 @@ _DESCRIPTOR_SENSITIVE_SUFFIXES = (
 )
 _DESCRIPTOR_HEADER_KEYS = frozenset({"header", "headers", "http_headers"})
 _PRIMARY_FAILURE_LABEL = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
-
-
-def _consume_task_result(task: asyncio.Task[Any]) -> None:
-    """Retrieve a detached observability task result without surfacing it."""
-
-    if task.cancelled():
-        return
-    try:
-        task.exception()
-    except BaseException:
-        pass
 
 
 def _optional_runtime_identifier(value: Any) -> str | None:
@@ -262,77 +225,6 @@ def _project_primary_failure(value: Any) -> dict[str, Any]:
     if type(retryable) is bool:
         projected["retryable"] = retryable
     return projected
-
-
-@dataclass(frozen=True, slots=True)
-class _PublishedEventStamp:
-    """Small compatibility record that never retains an event payload."""
-
-    event_schema_version: int
-    visibility: EventVisibility
-    session_id: str | None
-    engine_id: str | None
-    sequence: int
-    execution_group_id: str | None
-    root_run_id: str | None
-    parent_run_id: str | None
-    child_run_id: str | None
-    delegation_id: str | None
-    agent_id: str | None
-    agent_version: str | None
-    depth: int
-
-    @classmethod
-    def from_event(cls, event: AgentEvent) -> "_PublishedEventStamp":
-        return cls(
-            event_schema_version=event.event_schema_version,
-            visibility=event.visibility,
-            session_id=event.session_id,
-            engine_id=event.engine_id,
-            sequence=event.sequence,
-            execution_group_id=event.execution_group_id,
-            root_run_id=event.root_run_id,
-            parent_run_id=event.parent_run_id,
-            child_run_id=event.child_run_id,
-            delegation_id=event.delegation_id,
-            agent_id=event.agent_id,
-            agent_version=event.agent_version,
-            depth=event.depth,
-        )
-
-    def apply(self, event: AgentEvent) -> AgentEvent:
-        if (
-            event.event_schema_version == self.event_schema_version
-            and event.visibility is self.visibility
-            and event.session_id == self.session_id
-            and event.engine_id == self.engine_id
-            and event.sequence == self.sequence
-            and event.execution_group_id == self.execution_group_id
-            and event.root_run_id == self.root_run_id
-            and event.parent_run_id == self.parent_run_id
-            and event.child_run_id == self.child_run_id
-            and event.delegation_id == self.delegation_id
-            and event.agent_id == self.agent_id
-            and event.agent_version == self.agent_version
-            and event.depth == self.depth
-        ):
-            return event
-        return replace(
-            event,
-            event_schema_version=self.event_schema_version,
-            visibility=self.visibility,
-            session_id=self.session_id,
-            engine_id=self.engine_id,
-            sequence=self.sequence,
-            execution_group_id=self.execution_group_id,
-            root_run_id=self.root_run_id,
-            parent_run_id=self.parent_run_id,
-            child_run_id=self.child_run_id,
-            delegation_id=self.delegation_id,
-            agent_id=self.agent_id,
-            agent_version=self.agent_version,
-            depth=self.depth,
-        )
 
 
 def _normalize_descriptor_key(value: str) -> str:
@@ -437,15 +329,7 @@ class RunCoordinator(AgentRuntime):
         spec.setdefault("state_version", resolved_engine.state_version)
         self.resolved_spec = spec
 
-        # Run IDs are globally unique. Keeping these maps run-scoped lets one
-        # Agent serve different sessions concurrently without sharing sequence
-        # counters or event identity.
-        self._event_publishers: dict[str, EventPublisher] = {}
-        self._coordinator_contexts: dict[str, RunContext] = {}
-        self._published_events: dict[tuple[str, str], _PublishedEventStamp] = {}
-        self._reserved_events: dict[tuple[str, str], AgentEvent] = {}
-        self._sink_queues: dict[str, asyncio.Queue[AgentEvent]] = {}
-        self._sink_workers: dict[str, asyncio.Task[None]] = {}
+        self._dispatcher = EventDispatcher(self.event_sink)
 
     async def _resolve_trusted_identity(
         self,
@@ -824,8 +708,6 @@ class RunCoordinator(AgentRuntime):
                 # resumed as if the conversation had loaded successfully.
                 context.metadata["_moduagent_resume_safety"] = "manual_required"
             setup_error = exc
-        setup_succeeded = setup_error is None
-        cleanup_writes_allowed = setup_succeeded and resumed_snapshot is None
 
         initial_sequence = (
             resumed_snapshot.common_state.event_sequence
@@ -841,17 +723,23 @@ class RunCoordinator(AgentRuntime):
             initial_sequence=initial_sequence,
             **self._event_identity(context),
         )
-        self._event_publishers[run_id] = publisher
-        self._coordinator_contexts[run_id] = context
         context.diagnostic_reporter = self.diagnostic_reporter
         context.metadata["_moduagent_engine_id"] = self.engine.engine_id
         context.metadata["_moduagent_engine_state_version"] = self.engine.state_version
         context.metadata["_moduagent_event_sequence"] = initial_sequence
 
         services = RuntimeServices(self, deadline)
-        engine_context: EngineContext | None = None
-        state: Any = None
+        events = services.events.buffer
+        lifecycle = RunLifecycle(
+            engine=self.engine,
+            services=services,
+            run=context,
+            resumed=resumed_snapshot,
+            persist_safely=self._persist_safely,
+            cleanup_writes_allowed=setup_error is None and resumed_snapshot is None,
+        )
 
+        self._dispatcher.open_run(context, publisher)
         try:
             started = await self._publish(
                 AgentEvent(
@@ -874,25 +762,11 @@ class RunCoordinator(AgentRuntime):
                 resolved_spec=self._engine_spec(),
                 model_capabilities=self._model_capabilities(),
             )
-            services.bind(engine_context)
+            lifecycle.bind(engine_context)
             if setup_error is not None:
                 raise setup_error
 
-            if resumed_snapshot is None:
-                # Skill selection and Plan creation may invoke a Model before
-                # the Engine can produce its first state. Keep initialization
-                # false while RuntimeServices lazily writes an empty bootstrap
-                # together with the first provider-attempt reservation. A hard
-                # crash must re-run initialization, never decode that empty
-                # state as an initialized Engine.
-                context.policy_state.setdefault(
-                    _ENGINE_INITIALIZED_POLICY_KEY,
-                    False,
-                )
-            else:
-                # RuntimeServices is per-process. Rehydrate its write-ahead
-                # snapshot pointer before resumed Skill or Plan model calls.
-                services.restore_engine_snapshot(resumed_snapshot.engine)
+            lifecycle.prepare()
 
             if resumed_snapshot is not None:
                 loaded = await self._publish(
@@ -913,50 +787,23 @@ class RunCoordinator(AgentRuntime):
                 deadline,
                 resumed=resumed_snapshot is not None,
             ):
-                for pending in services.drain_events():
+                for pending in events.drain_events():
                     yield pending
-                yield self._published_event(skill_event)
-            for pending in services.drain_events():
+                yield self._dispatcher.published_event(skill_event)
+            for pending in events.drain_events():
                 yield pending
 
             context.status = RunStatus.RUNNING
-            needs_initialization = (
-                resumed_snapshot is None
-                or context.policy_state.get(_ENGINE_INITIALIZED_POLICY_KEY) is False
-            )
-            if needs_initialization:
-                context.policy_state[_ENGINE_INITIALIZED_POLICY_KEY] = False
-                try:
-                    state = await self.engine.initialize(
-                        engine_context,
-                        services,
-                    )
-                    context.policy_state[_ENGINE_INITIALIZED_POLICY_KEY] = True
-                    if services.checkpointing_enabled:
-                        await services.checkpoint(
-                            engine_context,
-                            EngineSnapshot(
-                                engine_id=self.engine.engine_id,
-                                state_version=self.engine.state_version,
-                                state=self.engine.encode_state(state),
-                            ),
-                            boundary=DurableBoundary.INITIALIZED,
-                        )
-                except BaseException:
-                    context.policy_state[_ENGINE_INITIALIZED_POLICY_KEY] = False
-                    raise
-            else:
-                state = self._resume_engine_state(resumed_snapshot)
-            cleanup_writes_allowed = True
+            await lifecycle.initialize()
 
-            for pending in services.drain_events():
+            for pending in events.drain_events():
                 yield pending
 
             driver = drive_engine(
-                self.engine.execute(engine_context, state, services),
-                services,
+                self.engine.execute(engine_context, lifecycle.state, services),
+                events,
                 run_id=run_id,
-                publish=self._publish_engine_event,
+                publish=self._dispatcher.publish_engine_event,
             )
             async with aclosing(driver):
                 async for item in driver:
@@ -967,8 +814,7 @@ class RunCoordinator(AgentRuntime):
 
             result, event_type = await self._finish_outcome(
                 engine_context,
-                services,
-                state,
+                lifecycle,
                 outcome,
                 deadline,
             )
@@ -978,32 +824,24 @@ class RunCoordinator(AgentRuntime):
                 started_at=run_started_at,
             )
             await self._flush_diagnostics_safely(run_id)
-            terminal = await self._publish_terminal(
+            terminal = await self._dispatcher.publish_terminal(
                 AgentEvent(event_type, run_id, {"result": result})
             )
             if event_type is EventType.RUN_FAILED or self._retain_terminal_checkpoint(
                 context
             ):
-                await self._checkpoint_state_safely(
-                    engine_context,
-                    services,
-                    state,
-                )
+                await lifecycle.checkpoint_safely()
             yield terminal
         except (GeneratorExit, asyncio.CancelledError) as exc:
             context.status = RunStatus.CANCELLED
             context.metadata["_moduagent_terminal_reason"] = (
                 FinishReason.CANCELLED.value
             )
-            self._normalize_skill_resource_messages(context)
-            if cleanup_writes_allowed:
-                cleanup = self._save_interrupted(
-                    context, engine_context, services, state
-                )
-                if isinstance(exc, GeneratorExit):
-                    await asyncio.shield(cleanup)
-                else:
-                    await cleanup
+            normalize_skill_resource_messages(context)
+            if isinstance(exc, GeneratorExit):
+                await asyncio.shield(lifecycle.save_interrupted())
+            else:
+                await lifecycle.save_interrupted()
             raise
         except Exception as exc:
             finish_reason = self._finish_reason_for_exception(exc)
@@ -1012,9 +850,8 @@ class RunCoordinator(AgentRuntime):
             if finish_reason in _NON_RESUMABLE_GUARD_REASONS:
                 context.metadata["_moduagent_resume_safety"] = "not_resumable"
             diagnostic = await self._capture_terminal_failure(context, exc)
-            self._normalize_skill_resource_messages(context)
-            if cleanup_writes_allowed:
-                await self._save_interrupted(context, engine_context, services, state)
+            normalize_skill_resource_messages(context)
+            await lifecycle.save_interrupted()
             result = self._result(
                 context,
                 finish_reason,
@@ -1032,23 +869,18 @@ class RunCoordinator(AgentRuntime):
                 context,
                 started_at=run_started_at,
             )
-            for pending in services.drain_events():
+            for pending in events.drain_events():
                 yield pending
-            for pending in services.drain_after_events():
+            for pending in events.drain_after_events():
                 yield pending
             await self._flush_diagnostics_safely(run_id)
-            terminal = await self._publish_terminal(
+            terminal = await self._dispatcher.publish_terminal(
                 AgentEvent(EventType.RUN_FAILED, run_id, {"result": result})
             )
-            if cleanup_writes_allowed and engine_context is not None:
-                await self._checkpoint_state_safely(
-                    engine_context,
-                    services,
-                    state,
-                )
+            await lifecycle.checkpoint_safely()
             yield terminal
         finally:
-            await self._close_sink_worker(run_id)
+            await self._dispatcher.close_run(run_id)
             await self._flush_diagnostics_safely(run_id)
             clear_diagnostics = getattr(
                 self.diagnostic_reporter,
@@ -1062,42 +894,6 @@ class RunCoordinator(AgentRuntime):
                         await cleared
                 except Exception:
                     pass
-            self._event_publishers.pop(run_id, None)
-            self._coordinator_contexts.pop(run_id, None)
-            stale = [key for key in self._published_events if key[0] == run_id]
-            for key in stale:
-                self._published_events.pop(key, None)
-            stale_reserved = [key for key in self._reserved_events if key[0] == run_id]
-            for key in stale_reserved:
-                self._reserved_events.pop(key, None)
-
-    async def _publish_engine_event(self, event: AgentEvent) -> AgentEvent:
-        if (event.run_id, event.event_id) in self._published_events:
-            return self._published_event(event)
-        return await self._publish(event)
-
-    async def _save_interrupted(
-        self,
-        context: RunContext,
-        engine_context: EngineContext | None,
-        services: RuntimeServices,
-        state: Any,
-    ) -> None:
-        # If the response checkpoint failed, do not let cleanup append a
-        # batch that is absent from the last durable state. Retry the write
-        # first so a later resume cannot reuse its key for a different answer.
-        if (
-            engine_context is not None
-            and services.checkpointing_enabled
-            and services.checkpoints.latest is None
-            and any(m.role is MessageRole.ASSISTANT for m in context.new_messages)
-        ):
-            await self._checkpoint_state_safely(engine_context, services, state)
-            if services.checkpoints.latest is None:
-                return
-        await self._persist_safely(context)
-        if engine_context is not None:
-            await self._checkpoint_state_safely(engine_context, services, state)
 
     async def _flush_diagnostics_safely(self, run_id: str) -> None:
         flush_diagnostics = getattr(
@@ -1304,40 +1100,10 @@ class RunCoordinator(AgentRuntime):
         if record is None or getattr(record, "status", None) != "active":
             raise StateMigrationError("delegated budget lease is not active")
 
-    def _resume_engine_state(self, snapshot: RunSnapshot) -> Any:
-        resolved_spec = dict(self._engine_spec())
-        resolved_spec["common_state"] = {
-            "step": snapshot.common_state.step,
-            "tool_call_count": snapshot.common_state.tool_call_count,
-        }
-        validation = self.engine.validate_resume(
-            snapshot.engine,
-            resolved_spec,
-        )
-        if not validation.compatible:
-            raise StateMigrationError(
-                "checkpoint cannot be resumed: " + validation.reason
-            )
-        payload: Mapping[str, Any] = snapshot.engine.state
-        try:
-            if snapshot.engine.state_version != self.engine.state_version:
-                payload = self.engine.migrate_state(
-                    snapshot.engine.state_version,
-                    payload,
-                )
-            return self.engine.decode_state(payload)
-        except StateMigrationError:
-            raise
-        except Exception as exc:
-            raise StateMigrationError(
-                "checkpoint Engine state cannot be decoded"
-            ) from exc
-
     async def _finish_outcome(
         self,
         context: EngineContext,
-        services: RuntimeServices,
-        state: Any,
+        lifecycle: RunLifecycle,
         outcome: EngineOutcome,
         deadline: float,
     ) -> tuple[AgentResult, EventType]:
@@ -1367,14 +1133,10 @@ class RunCoordinator(AgentRuntime):
         if outcome.metadata:
             context.run.metadata.update(dict(outcome.metadata))
 
-        self._normalize_skill_resource_messages(context.run)
-        await self._persist_pending_messages(context.run, deadline)
+        normalize_skill_resource_messages(context.run)
+        await lifecycle.services.persistence.persist_messages(context.run)
         if failed or self._retain_terminal_checkpoint(context.run):
-            await self._checkpoint_state_safely(
-                context,
-                services,
-                state,
-            )
+            await lifecycle.checkpoint_safely()
         elif self.checkpoint_store is not None:
             await self._persistence_within(
                 deadline,
@@ -1393,7 +1155,8 @@ class RunCoordinator(AgentRuntime):
         if failed:
             summary = dict(
                 self._outcome_error_summary(
-                    outcome, resumable=services.checkpoints.can_resume(context.run)
+                    outcome,
+                    resumable=lifecycle.services.checkpoints.can_resume(context.run),
                 )
             )
             primary_failure = _project_primary_failure(context.run.primary_failure)
@@ -1495,44 +1258,6 @@ class RunCoordinator(AgentRuntime):
         if type(attempt) is int and 0 <= attempt <= 1_000_000:
             projected["attempt"] = attempt
         return projected
-
-    async def _checkpoint_state_safely(
-        self,
-        context: EngineContext,
-        services: RuntimeServices,
-        state: Any,
-    ) -> None:
-        if self.checkpoint_store is None:
-            return
-        if state is None:
-            # Skill selection can fail before an Engine has initialized. The
-            # empty payload is never decoded: the common bootstrap marker makes
-            # resume run initialize() again. Keeping the configured Engine ID
-            # prevents a Plan run from being misclassified as Standard.
-            await services.checkpoint_safely(
-                context,
-                EngineSnapshot(
-                    engine_id=self.engine.engine_id,
-                    state_version=self.engine.state_version,
-                    state={},
-                ),
-                boundary=DurableBoundary.INTERRUPTED,
-            )
-            return
-        try:
-            snapshot = EngineSnapshot(
-                engine_id=self.engine.engine_id,
-                state_version=self.engine.state_version,
-                state=self.engine.encode_state(state),
-            )
-        except Exception:
-            services.checkpoints.invalidate()
-            return
-        await services.checkpoint_safely(
-            context,
-            snapshot,
-            boundary=DurableBoundary.INTERRUPTED,
-        )
 
     def _new_context(
         self,
@@ -2207,231 +1932,10 @@ class RunCoordinator(AgentRuntime):
             "depth": depth,
         }
 
-    @staticmethod
-    def _normalize_skill_resource_messages(context: RunContext) -> None:
-        replacements: dict[int, Message] = {}
-        normalized: list[Message] = []
-        for message in context.messages:
-            ephemeral = (
-                message.role is MessageRole.TOOL
-                and message.name in SKILL_RESOURCE_TOOL_NAMES
-            ) or (
-                message.role is MessageRole.ASSISTANT
-                and any(
-                    call.name in SKILL_RESOURCE_TOOL_NAMES
-                    for call in message.tool_calls
-                )
-            )
-            if not ephemeral:
-                normalized.append(message)
-                continue
-            replacement = replace(
-                message,
-                metadata={
-                    **dict(message.metadata),
-                    "moduagent.ephemeral": True,
-                },
-            )
-            replacements[id(message)] = replacement
-            normalized.append(replacement)
-        if not replacements:
-            return
-        context.messages[:] = normalized
-        context.new_messages[:] = [
-            message
-            for message in context.new_messages
-            if id(message) not in replacements
-        ]
-
     async def _publish(self, event: AgentEvent) -> AgentEvent:
-        """Publish a non-terminal event through the run-scoped envelope."""
+        """Compatibility hook for events from inherited runtime helpers."""
 
-        if not isinstance(event, AgentEvent):
-            raise TypeError("event must be an AgentEvent")
-        if event.type in TERMINAL_EVENT_TYPES:
-            raise ExecutionInvariantError("terminal events are owned by RunCoordinator")
-        return await self._publish_event(event)
-
-    async def _publish_terminal(self, event: AgentEvent) -> AgentEvent:
-        """Publish the single terminal event from the Coordinator-owned path."""
-
-        if not isinstance(event, AgentEvent):
-            raise TypeError("event must be an AgentEvent")
-        if event.type not in TERMINAL_EVENT_TYPES:
-            raise ValueError("_publish_terminal requires a terminal event")
-        return await self._publish_event(event)
-
-    async def _publish_related_delegation_event(
-        self,
-        event: AgentEvent,
-    ) -> AgentEvent:
-        """Publish coordinator-validated child correlation on a parent run."""
-
-        if not isinstance(event, AgentEvent) or not event.type.value.startswith(
-            "delegation_"
-        ):
-            raise ValueError(
-                "related delegation publication requires a lifecycle event"
-            )
-        return await self._publish_event(
-            event,
-            allow_related_delegation=True,
-        )
-
-    async def _publish_event(
-        self,
-        event: AgentEvent,
-        *,
-        allow_related_delegation: bool = False,
-    ) -> AgentEvent:
-        """Stamp once, isolate sink failures, and return the published object."""
-
-        published = self._reserve_event(
-            event,
-            allow_related_delegation=allow_related_delegation,
-        )
-        return await self._dispatch_reserved_event(published)
-
-    def _reserve_event(
-        self,
-        event: AgentEvent,
-        *,
-        allow_related_delegation: bool = False,
-    ) -> AgentEvent:
-        """Allocate an event sequence before a related durable write."""
-
-        if not isinstance(event, AgentEvent):
-            raise TypeError("event must be an AgentEvent")
-        if event.type not in _PUBLIC_STREAM_EVENT_TYPES:
-            event = replace(event, visibility=EventVisibility.INTERNAL)
-        publisher = self._event_publishers.get(event.run_id)
-        if publisher is None:
-            raise ExecutionInvariantError(
-                "event does not belong to an active Coordinator run"
-            )
-        published = publisher.stamp(
-            event,
-            allow_related_delegation=allow_related_delegation,
-        )
-        context = self._coordinator_contexts.get(event.run_id)
-        if context is not None:
-            context.metadata["_moduagent_event_sequence"] = published.sequence
-        key = (published.run_id, published.event_id)
-        if key in self._reserved_events or key in self._published_events:
-            raise ExecutionInvariantError("event identity was already published")
-        self._reserved_events[key] = published
-        return published
-
-    async def _dispatch_reserved_event(self, event: AgentEvent) -> AgentEvent:
-        """Dispatch one previously stamped event without advancing its sequence."""
-
-        key = (event.run_id, event.event_id)
-        reserved = self._reserved_events.pop(key, None)
-        if reserved is None or reserved != event:
-            raise ExecutionInvariantError("event was not reserved by this Coordinator")
-        queue = self._sink_queues.get(event.run_id)
-        self._published_events[key] = _PublishedEventStamp.from_event(event)
-        if _event_sink_is_noop(self.event_sink):
-            return event
-        if queue is None:
-            queue = asyncio.Queue(maxsize=_EVENT_SINK_QUEUE_MAX_SIZE)
-            self._sink_queues[event.run_id] = queue
-            self._sink_workers[event.run_id] = asyncio.create_task(
-                self._sink_worker(queue)
-            )
-        # A bounded queue prevents a slow external sink from retaining an
-        # unlimited number of large terminal/delta payloads. Backpressure is
-        # charged only after a full 1,024-event burst; Noop sinks never enter
-        # this path.
-        await queue.put(event)
-        # Start the ordered worker without charging sink latency to the run.
-        await asyncio.sleep(0)
-        if event.type in TERMINAL_EVENT_TYPES:
-            pending_count = queue.qsize() + 1
-            drain_timeout = min(
-                _EVENT_SINK_MAX_DRAIN_SECONDS,
-                max(
-                    _EVENT_SINK_MIN_DRAIN_SECONDS,
-                    pending_count * _EVENT_SINK_TIMEOUT_SECONDS + 0.5,
-                ),
-            )
-            try:
-                await asyncio.wait_for(
-                    queue.join(),
-                    timeout=drain_timeout,
-                )
-            except asyncio.TimeoutError:
-                pass
-        return event
-
-    async def _sink_worker(
-        self,
-        queue: asyncio.Queue[AgentEvent],
-    ) -> None:
-        timed_out = False
-        while True:
-            event = await queue.get()
-            invocation: asyncio.Task[None] | None = None
-            try:
-                if not timed_out:
-                    invocation = asyncio.create_task(self._invoke_event_sink(event))
-                    completed, _ = await asyncio.wait(
-                        (invocation,),
-                        timeout=_EVENT_SINK_TIMEOUT_SECONDS,
-                    )
-                    if not completed:
-                        # ``wait_for`` waits indefinitely when an adapter
-                        # suppresses cancellation. Detach after opening the
-                        # run-scoped circuit instead.
-                        timed_out = True
-                        invocation.cancel()
-                        invocation.add_done_callback(_consume_task_result)
-                    else:
-                        await invocation
-            except asyncio.CancelledError:
-                if invocation is not None and not invocation.done():
-                    invocation.cancel()
-                    invocation.add_done_callback(_consume_task_result)
-                raise
-            except Exception:
-                # Observability cannot alter execution, including cancellation
-                # and timeout behavior.
-                pass
-            finally:
-                queue.task_done()
-
-    async def _close_sink_worker(self, run_id: str) -> None:
-        worker = self._sink_workers.pop(run_id, None)
-        self._sink_queues.pop(run_id, None)
-        if worker is None:
-            return
-        worker.cancel()
-        try:
-            await worker
-        except BaseException:
-            pass
-
-    async def _invoke_event_sink(self, event: AgentEvent) -> None:
-        # Sinks are untrusted observability adapters. Give them an isolated
-        # object graph so mutation cannot alter the stream or terminal result.
-        sink_event = (
-            copy.deepcopy(event)
-            if _event_sink_requires_coordinator_copy(self.event_sink)
-            else event
-        )
-        publisher = self.event_sink.publish
-        if inspect.iscoroutinefunction(publisher):
-            await publisher(sink_event)
-            return
-        result = await run_in_daemon_thread(publisher, sink_event)
-        if inspect.isawaitable(result):
-            await result
-
-    def _published_event(self, event: AgentEvent) -> AgentEvent:
-        """Resolve events emitted by inherited compatibility helpers."""
-
-        stamp = self._published_events.get((event.run_id, event.event_id))
-        return event if stamp is None else stamp.apply(event)
+        return await self._dispatcher.publish(event)
 
 
 __all__ = ["RunCoordinator"]

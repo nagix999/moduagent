@@ -217,8 +217,31 @@ class FinalizationResult:
             raise TypeError("persisted must be a bool")
 
 
+class _ModelInvoker(Protocol):
+    """Model operations used by the shared model turn."""
+
+    async def request_model(
+        self,
+        context: EngineContext,
+        request: ModelRequest,
+        *,
+        phase: str,
+    ) -> ModelResponse: ...
+
+    def stream_model(
+        self,
+        context: EngineContext,
+        request: ModelRequest,
+        *,
+        phase: str,
+        delta_event_type: EventType | None = EventType.MODEL_DELTA,
+        delta_visibility: EventVisibility = EventVisibility.PUBLIC,
+        delta_data: Mapping[str, Any] | None = None,
+    ) -> AsyncIterator[ModelChunk]: ...
+
+
 @runtime_checkable
-class ExecutionServices(Protocol):
+class ExecutionServices(_ModelInvoker, Protocol):
     """Engine-neutral operational services.
 
     Implementations own provider calls, Tool execution, persistence and sink
@@ -255,25 +278,6 @@ class ExecutionServices(Protocol):
         skill_phase: str | None,
         protected_from: int | None = None,
     ) -> ModelRequest: ...
-
-    async def request_model(
-        self,
-        context: EngineContext,
-        request: ModelRequest,
-        *,
-        phase: str,
-    ) -> ModelResponse: ...
-
-    def stream_model(
-        self,
-        context: EngineContext,
-        request: ModelRequest,
-        *,
-        phase: str,
-        delta_event_type: EventType | None = EventType.MODEL_DELTA,
-        delta_visibility: EventVisibility = EventVisibility.PUBLIC,
-        delta_data: Mapping[str, Any] | None = None,
-    ) -> AsyncIterator[ModelChunk]: ...
 
     async def execute_tool_batch(
         self,

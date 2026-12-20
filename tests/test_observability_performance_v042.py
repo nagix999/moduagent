@@ -83,22 +83,22 @@ def test_noop_event_sink_skips_worker_queue_and_retains_only_small_stamps() -> N
         started = await anext(stream)
 
         assert started.type is EventType.RUN_STARTED
-        assert agent.runtime._sink_queues == {}
-        assert agent.runtime._sink_workers == {}
-        assert agent.runtime._published_events
+        dispatcher = agent.runtime._dispatcher
+        run = dispatcher._active[started.run_id]
+        assert run.queue is None
+        assert run.worker is None
+        assert run.published
         assert all(
             not isinstance(value, AgentEvent) and not hasattr(value, "data")
-            for value in agent.runtime._published_events.values()
+            for value in run.published.values()
         )
-        context = agent.runtime._coordinator_contexts[started.run_id]
+        context = run.context
         assert context.metadata["_moduagent_session_queue_wait_seconds"] >= 0
         assert started.data["queue_wait_seconds"] >= 0
 
         await stream.aclose()
 
-        assert agent.runtime._published_events == {}
-        assert agent.runtime._sink_queues == {}
-        assert agent.runtime._sink_workers == {}
+        assert dispatcher._active == {}
 
     asyncio.run(scenario())
 
@@ -113,7 +113,8 @@ def test_non_noop_event_sink_uses_a_bounded_handoff_queue() -> None:
         stream = agent.stream_all("run", session_id="bounded-sink-queue")
 
         started = await anext(stream)
-        queue = agent.runtime._sink_queues[started.run_id]
+        queue = agent.runtime._dispatcher._active[started.run_id].queue
+        assert queue is not None
 
         assert queue.maxsize == 1_024
 

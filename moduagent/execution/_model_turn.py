@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from moduagent.execution.base import EngineContext, ExecutionServices
+from moduagent.execution.base import EngineContext, _ModelInvoker
 from moduagent.models import ModelProtocolError, ModelRequest, ModelResponse
 from moduagent.runtime.events import EventType, EventVisibility
 
@@ -23,7 +23,7 @@ def validated_deltas(content: str, chunks: tuple[str, ...]) -> tuple[str, ...]:
 
 async def model_turn(
     context: EngineContext,
-    services: ExecutionServices,
+    services: _ModelInvoker,
     request: ModelRequest,
     *,
     phase: str,

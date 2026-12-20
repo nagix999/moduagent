@@ -22,7 +22,6 @@ from moduagent.memory import (
     ConversationMemoryPolicy,
     FullConversationMemoryPolicy,
     MemoryPhase,
-    MemoryRequest,
 )
 from moduagent.messages import FinishReason, Message, MessageRole
 from moduagent.models import (
@@ -38,6 +37,7 @@ from moduagent.persistence import (
     CheckpointStore,
     ConversationStore,
 )
+from moduagent.runtime._services.memory import MemoryService
 from moduagent.runtime.context import (
     AgentResult,
     RunContext,
@@ -51,7 +51,7 @@ from moduagent.runtime.model_guard import (
     ModelTurnBudgetExceeded,
     NoProgressCircuitBreaker,
 )
-from moduagent.skills.prompting import compose_skill_prompt, is_ephemeral_message
+from moduagent.skills.prompting import is_ephemeral_message
 from moduagent.skills.runtime import SkillRuntime
 from moduagent.skills.tools import (
     SKILL_READ_TOOL_NAME,
@@ -2970,6 +2970,10 @@ class AgentRuntime:
         await self._publish(event)
         yield event
 
+    @property
+    def _memory(self) -> MemoryService:
+        return MemoryService(self.conversation_memory_policy, self._within)
+
     async def _prepare_model_request(
         self,
         context: RunContext,
@@ -2980,81 +2984,16 @@ class AgentRuntime:
         skill_phase: str | None = None,
         protected_from: int | None = None,
     ) -> tuple[ModelRequest, AgentEvent | None]:
-        base_messages = tuple(request.messages)
-        request = replace(
+        prepared, event = await self._memory.prepare(
+            context,
             request,
-            messages=compose_skill_prompt(
-                base_messages,
-                context.skill_messages,
-                phase=skill_phase,
-            ),
-        )
-        insertion = 0
-        while (
-            insertion < len(base_messages)
-            and base_messages[insertion].role is MessageRole.SYSTEM
-        ):
-            insertion += 1
-        inserted_skills = len(request.messages) - len(base_messages)
-        base_boundary = (
-            context.current_run_start if protected_from is None else protected_from
-        )
-        protected_boundary = base_boundary + (
-            inserted_skills if base_boundary >= insertion else 0
-        )
-        usage_before_memory = context.usage
-        memory_started = asyncio.get_running_loop().time()
-        memory_request = MemoryRequest(
-            run_id=context.run_id,
-            session_id=context.request.session_id,
             phase=phase,
-            model_request=request,
-            protected_from=protected_boundary,
-            user_context=context.request.user_context,
-            model_gateway=context.model_gateway,
+            deadline=deadline,
+            skill_phase=skill_phase,
+            protected_from=protected_from,
         )
-        memory = await self._within(
-            deadline,
-            lambda: self.conversation_memory_policy.prepare(memory_request),
-        )
-        assemble_runtime_context = getattr(
-            self.conversation_memory_policy,
-            "assemble_runtime_context",
-            None,
-        )
-        if callable(assemble_runtime_context):
-            memory = await self._within(
-                deadline,
-                lambda: assemble_runtime_context(memory_request, memory),
-            )
-        memory_duration_seconds = max(
-            0.0,
-            asyncio.get_running_loop().time() - memory_started,
-        )
-        if context.usage == usage_before_memory:
-            context.usage = context.usage + memory.usage
-        prepared = replace(request, messages=tuple(memory.messages))
-        compacted = (
-            prepared.messages != request.messages
-            or memory.summarized_messages > 0
-            or memory.dropped_messages > 0
-        )
-        if not compacted:
-            return prepared, None
-
-        data = dict(memory.metadata)
-        data.update(
-            {
-                "phase": phase.value,
-                "original_tokens": memory.original_tokens,
-                "selected_tokens": memory.selected_tokens,
-                "summarized_messages": memory.summarized_messages,
-                "dropped_messages": memory.dropped_messages,
-                "duration_seconds": memory_duration_seconds,
-            }
-        )
-        event = AgentEvent(EventType.MEMORY_COMPACTED, context.run_id, data)
-        await self._publish(event)
+        if event is not None:
+            await self._publish(event)
         return prepared, event
 
     async def _finalization_events(

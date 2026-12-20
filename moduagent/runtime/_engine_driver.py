@@ -8,16 +8,14 @@ from contextlib import suppress
 
 from moduagent.errors import ExecutionInvariantError
 from moduagent.execution.base import EngineEmission, EngineOutcome
-from moduagent.runtime.events import AgentEvent, EventType
-from moduagent.runtime.services import RuntimeServices
-
-
-TERMINAL_EVENT_TYPES = frozenset({EventType.RUN_COMPLETED, EventType.RUN_FAILED})
+from moduagent.runtime._event_dispatcher import TERMINAL_EVENT_TYPES
+from moduagent.runtime._services.events import EventBuffer
+from moduagent.runtime.events import AgentEvent
 
 
 async def drive_engine(
     emissions: AsyncIterator[EngineEmission],
-    services: RuntimeServices,
+    events: EventBuffer,
     *,
     run_id: str,
     publish: Callable[[AgentEvent], Awaitable[AgentEvent]],
@@ -35,10 +33,10 @@ async def drive_engine(
     ready = None
     try:
         while True:
-            for event in services.drain_events():
+            for event in events.drain_events():
                 yield event
 
-            ready = asyncio.create_task(services.wait_for_events())
+            ready = asyncio.create_task(events.wait_for_events())
             done, _ = await asyncio.wait(
                 (pending, ready),
                 return_when=asyncio.FIRST_COMPLETED,
@@ -49,7 +47,7 @@ async def drive_engine(
             else:
                 await ready
             ready = None
-            for event in services.drain_events():
+            for event in events.drain_events():
                 yield event
             if not pending.done():
                 continue
@@ -78,7 +76,7 @@ async def drive_engine(
                         "ExecutionEngine emitted an event for another run"
                     )
                 yield await publish(emission.event)
-                for event in services.drain_after_events():
+                for event in events.drain_after_events():
                     yield event
             pending = asyncio.create_task(anext(iterator))
     finally:
@@ -94,9 +92,9 @@ async def drive_engine(
             with suppress(Exception):
                 await close()
 
-    for event in services.drain_events():
+    for event in events.drain_events():
         yield event
-    for event in services.drain_after_events():
+    for event in events.drain_after_events():
         yield event
     if outcome is None:
         raise ExecutionInvariantError(

@@ -719,8 +719,7 @@ def test_closing_outer_stream_releases_coordinator_run_state() -> None:
 
         await stream.aclose()
 
-        assert started.run_id not in agent.runtime._event_publishers
-        assert started.run_id not in agent.runtime._coordinator_contexts
+        assert started.run_id not in agent.runtime._dispatcher._active
 
     run(scenario())
 
@@ -743,7 +742,6 @@ def test_failure_after_run_started_still_emits_terminal_and_cleans_up() -> None:
         result = events[-1].data["result"]
         assert result.failure_id is not None
         assert sink.get(result.failure_id) is not None
-        assert result.run_id not in agent.runtime._event_publishers
-        assert result.run_id not in agent.runtime._coordinator_contexts
+        assert result.run_id not in agent.runtime._dispatcher._active
 
     run(scenario())
