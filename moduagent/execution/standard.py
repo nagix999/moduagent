@@ -233,12 +233,7 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             model_turn=context.run.step,
             tool_call_count=context.run.tool_call_count,
         )
-        await self._checkpoint(
-            context,
-            state,
-            services,
-            DurableBoundary.INITIALIZED,
-        )
+        await self._checkpoint_initial(context, state, services)
         return state
 
     def validate_resume(

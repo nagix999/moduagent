@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 class RuntimeServices:
     """One run's service graph. Engines only need the ExecutionServices protocol."""
 
+    owns_initial_checkpoint = True
+
     runtime: InitVar[AgentRuntime]
     deadline: float
     event_identity: InitVar[Mapping[str, Any]]

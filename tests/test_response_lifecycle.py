@@ -394,3 +394,51 @@ def test_deadline_cancels_standard_policy(phase):
         assert stopped.is_set()
 
     asyncio.run(scenario())
+
+
+def test_initial_snapshot_is_complete_and_resume_skips_policy_begin():
+    from moduagent import AgentConfig
+    from moduagent.decision.standard import StandardDecisionPolicy
+
+    class Once(StandardDecisionPolicy):
+        begins = 0
+
+        async def begin(self, context):
+            self.begins += 1
+            await super().begin(context)
+
+    class Store(InMemoryCheckpointStore):
+        initial = None
+
+        async def save_snapshot(self, snapshot):
+            await super().save_snapshot(snapshot)
+            if self.initial is None:
+                self.initial = snapshot
+
+    async def scenario():
+        store = Store()
+        policy = Once()
+
+        def create():
+            return Agent(
+                config=AgentConfig("initial", "answer"),
+                model=ScriptedModel("A"),
+                decision_policy=policy,
+                checkpoint_store=store,
+            )
+
+        events = [e async for e in create().stream_all("Q", session_id="s")]
+        assert [
+            e.data["boundary"] for e in events if e.type is EventType.CHECKPOINT_SAVED
+        ] == ["initialized", "before_model", "before_model", "finalization_response"]
+        initial = store.initial
+        assert initial.common_state.compatibility_policy_state[
+            "_moduagent_engine_initialized"
+        ]
+        await store.save_snapshot(initial)
+        # At initialization the conversation store was still empty.
+        result = await create().resume(initial.run_id, session_id="s")
+        assert result.finish_reason is FinishReason.COMPLETED
+        assert policy.begins == 1
+
+    asyncio.run(scenario())

@@ -198,12 +198,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 visibility=EventVisibility.INTERNAL,
             ),
         )
-        await self._checkpoint(
-            context,
-            state,
-            services,
-            DurableBoundary.INITIALIZED,
-        )
+        await self._checkpoint_initial(context, state, services)
         return state
 
     async def execute(
