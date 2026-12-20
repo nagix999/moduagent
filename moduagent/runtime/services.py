@@ -48,6 +48,9 @@ class RuntimeServices:
 
     runtime: InitVar[AgentRuntime]
     deadline: float
+    event_identity: InitVar[Mapping[str, Any]]
+    fingerprint: InitVar[str | None]
+    failures: FailureRecorder = field(init=False)
     _bound_context: EngineContext | None = field(default=None, init=False)
     _remaining: Callable[[], float] = field(init=False)
     progress: RunProgress = field(init=False)
@@ -58,17 +61,20 @@ class RuntimeServices:
     tools: ToolService = field(init=False)
     finalization: FinalizationService = field(init=False)
 
-    def __post_init__(self, runtime: AgentRuntime) -> None:
+    def __post_init__(
+        self,
+        runtime: AgentRuntime,
+        event_identity: Mapping[str, Any],
+        fingerprint: str | None,
+    ) -> None:
         self.progress = RunProgress(main_model_only=runtime._legacy_direct)
         self._remaining = partial(runtime._remaining, self.deadline)
         self.events = ServiceEvents(runtime._dispatcher, EventBuffer())
-        failures = FailureRecorder(runtime.diagnostic_reporter)
+        self.failures = FailureRecorder(runtime.diagnostic_reporter)
         self.memory = runtime._memory
         writer = CheckpointWriter(
             store=runtime.checkpoint_store,
-            fingerprint=getattr(
-                getattr(runtime, "agent_spec", None), "agent_fingerprint", None
-            ),
+            fingerprint=fingerprint,
         )
         self.persistence = PersistenceService(
             writer=writer,
@@ -84,20 +90,20 @@ class RuntimeServices:
             remaining=self._remaining,
             progress=self.progress,
             persistence=self.persistence,
-            failures=failures,
+            failures=self.failures,
             events=self.events,
         )
         self.tools = ToolService(
             executor=runtime.tool_executor,
             schemas=runtime._tool_schemas,
             record_trace=runtime._record_tool_trace,
-            identity=runtime._event_identity,
+            identity=event_identity,
             resource_tokens=runtime._resource_tokens,
             skill_runtime=runtime.skill_runtime,
             remaining=self._remaining,
             progress=self.progress,
             persistence=self.persistence,
-            failures=failures,
+            failures=self.failures,
             events=self.events,
         )
         self.finalization = FinalizationService(

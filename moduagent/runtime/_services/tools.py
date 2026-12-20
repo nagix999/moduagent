@@ -61,7 +61,7 @@ class ToolService:
     executor: ToolExecutor
     schemas: Callable[[RunContext], tuple[ToolSchema, ...]]
     record_trace: Callable[[RunContext, ToolCall, ToolResult], None]
-    identity: Callable[[RunContext], dict[str, Any]]
+    identity: Mapping[str, Any]
     resource_tokens: Callable[[Any], int]
     skill_runtime: SkillRuntime | None
     remaining: Callable[[], float]
@@ -141,7 +141,7 @@ class ToolService:
                     "delegation event lineage does not match the parent run"
                 )
             projection = event.to_dict()
-            identity = self.identity(context.run)
+            identity = self.identity
             published = await self.events.dispatcher.publish_related_delegation_event(
                 AgentEvent(
                     EventType(event.type.value),

@@ -1,21 +1,26 @@
-"""Shared model and tool failure recording."""
+"""Best-effort recording of model, tool and terminal failures."""
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
+from moduagent.errors import OutputValidationError
 from moduagent.execution.base import EngineContext
 from moduagent.observability import DiagnosticReporter
+from moduagent.output import OutputCodec
+from moduagent.runtime._failures import (
+    ExceptionDetails,
+    diagnostic_location,
+    project_primary_failure,
+)
+from moduagent.runtime.context import RunContext
 
 
 def current_step_id(context: EngineContext) -> str | None:
-    state = context.run.execution_state
-    step_id = getattr(state, "current_step_id", None)
-    step_execution = getattr(state, "step_execution", None)
-    if step_execution is not None:
-        step_id = getattr(step_execution, "current_step_id", step_id)
-    return step_id if isinstance(step_id, str) and step_id else None
+    return diagnostic_location(context.run)[1]
 
 
 @dataclass(slots=True)
@@ -122,3 +127,119 @@ class FailureRecorder:
             "code": code,
             "retryable": retryable,
         }
+
+    async def flush(self, run_id: str) -> None:
+        await self._notify("flush_run", run_id)
+
+    async def close(self, run_id: str) -> None:
+        await self.flush(run_id)
+        await self._notify("clear_run", run_id)
+
+    async def _notify(self, method: str, run_id: str) -> None:
+        try:
+            callback = getattr(self.reporter, method, None)
+            if callable(callback):
+                result = callback(run_id)
+                if inspect.isawaitable(result):
+                    await result
+        except Exception:
+            pass
+
+    async def capture_terminal(
+        self,
+        context: RunContext,
+        error: Exception,
+        details: ExceptionDetails,
+        codec: OutputCodec,
+    ) -> Mapping[str, Any]:
+        existing = project_primary_failure(context.primary_failure)
+        if existing.get("failure_id"):
+            return existing
+
+        reporter = self.reporter
+        capture = getattr(reporter, "capture_exception", None)
+        if not callable(capture):
+            return existing
+
+        default_phase, default_step_id, default_attempt = diagnostic_location(context)
+        component = str(existing.get("component", details.component))
+        operation = str(existing.get("operation", details.operation))
+        phase = existing.get("phase", default_phase)
+        step_id = existing.get("step_id", default_step_id)
+        attempt = existing.get("attempt", default_attempt)
+        summary = {
+            "category": existing.get("category", details.category),
+            "code": existing.get("code", details.code),
+            "retryable": existing.get("retryable", details.retryable),
+        }
+        capture_options: dict[str, Any] = {}
+        if isinstance(error, OutputValidationError):
+            validation_fields = self._output_validation_fields(codec)
+            if validation_fields:
+                capture_options["validation_fields"] = validation_fields
+        try:
+            failure_id = await capture(
+                exception=error,
+                run_id=context.run_id,
+                component=component,
+                operation=operation,
+                phase=phase,
+                step_id=step_id,
+                attempt=attempt,
+                category=str(summary["category"]),
+                code=str(summary["code"]),
+                retryable=bool(summary["retryable"]),
+                terminal=True,
+                **capture_options,
+            )
+        except Exception:
+            return existing
+        if not isinstance(failure_id, str) or not failure_id:
+            return existing
+
+        captured = project_primary_failure(
+            {
+                **existing,
+                "failure_id": failure_id,
+                "component": component,
+                "operation": operation,
+                **({} if phase is None else {"phase": phase}),
+                **({} if step_id is None else {"step_id": step_id}),
+                **({} if attempt is None else {"attempt": attempt}),
+                "category": summary["category"],
+                "code": summary["code"],
+                "retryable": summary["retryable"],
+            }
+        )
+        if "failure_id" not in captured:
+            return existing
+        return captured
+
+    @staticmethod
+    def _output_validation_fields(codec: OutputCodec) -> frozenset[str]:
+        try:
+            schema = codec.schema()
+        except Exception:
+            return frozenset()
+        if not isinstance(schema, Mapping):
+            return frozenset()
+
+        fields: set[str] = set()
+        pending: list[Any] = [schema]
+        seen: set[int] = set()
+        while pending and len(seen) < 1024 and len(fields) < 1024:
+            value = pending.pop()
+            identity = id(value)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            if isinstance(value, Mapping):
+                properties = value.get("properties")
+                if isinstance(properties, Mapping):
+                    fields.update(
+                        str(name)[:256] for name in properties if isinstance(name, str)
+                    )
+                pending.extend(value.values())
+            elif isinstance(value, (list, tuple)):
+                pending.extend(value)
+        return frozenset(fields)

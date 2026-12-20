@@ -77,6 +77,30 @@ flowchart TD
 직접 생성 시에는 기존과 같이 주 모델 호출만 한도에 포함하며, 도구 성공만으로 연속된 모델 결정의 반복 횟수를 초기화하지 않습니다.
 `Agent`와 `RunCoordinator`는 보조 모델도 한도에 포함하고 새로운 도구 결과를 진행으로 인정합니다.
 
+## 실행 준비와 위임 복구
+
+실행이 시작되면 [AgentIdentity](../moduagent/runtime/_identity.py)가 에이전트 이름과 버전, 설정 지문을 고정합니다.
+최상위 실행은 설정한 제공자에서 테넌트와 사용자 정보를 읽습니다. 하위 실행은 상위 실행이 넘긴 값을 사용합니다.
+대화 기록을 읽거나 체크포인트를 복원하기 전에 저장소의 접근 범위를 확인합니다.
+
+```mermaid
+flowchart TD
+    A[요청과 실행 주체 확인] --> B[저장소 범위 확인]
+    B -->|새 실행| C[대화 불러오기]
+    B -->|재개| D[체크포인트와 실행 주체 대조]
+    D -->|하위 실행| E[상위 실행과 예산 사용 권한 확인]
+    D -->|최상위 실행| F[실행 그룹 연결]
+    E --> F
+    C --> F
+    F --> G[이벤트 식별자 확정]
+    G --> H[일반 이벤트]
+    G --> I[위임 이벤트]
+```
+
+[위임 모듈](../moduagent/runtime/_delegation.py)은 상위 실행의 남은 시간과 실행 그룹의 예산을 적용합니다.
+하위 실행을 재개할 때 상위 실행 기록과 예산 사용 권한이 맞지 않거나 예산 저장소 조회가 시간 내에 끝나지 않으면
+모델을 호출하지 않고 이전 체크포인트를 보존합니다. 일반 이벤트와 위임 이벤트는 실행 시작 시 확정한 식별자를 공유합니다.
+
 ## 공통 동작을 바꿀 때
 
 서비스는 실행 단위로 만들어집니다. 아래 그림은 주요 의존 관계를 보여 줍니다.
@@ -99,12 +123,15 @@ flowchart TD
 | 변경하려는 규칙 | 구현 위치 | 지켜야 할 동작 |
 | --- | --- | --- |
 | 모델 호출, 재시도, 사용량 | [ModelService](../moduagent/runtime/_services/models.py) | 일반 호출과 스트림에 같은 시도 한도를 적용합니다. 공급자에게서 첫 텍스트 조각을 받은 후에는 다시 시도하지 않습니다. |
-| 도구 실행, 위임, 결과 기록 | [ToolService](../moduagent/runtime/_services/tools.py) | 호출 권한과 범위를 확인하고, 체크포인트를 사용할 때는 실행 의도를 먼저 기록합니다. |
+| 도구 실행, 위임 이벤트 전달, 결과 기록 | [ToolService](../moduagent/runtime/_services/tools.py) | 호출 권한과 범위를 확인하고, 체크포인트를 사용할 때는 실행 의도를 먼저 기록합니다. |
 | 요청에 포함할 대화와 Skill | [MemoryService](../moduagent/runtime/_services/memory.py) | 보호할 메시지 범위를 유지하고 요약에 쓴 모델 사용량을 중복 계산하지 않습니다. |
 | 출력 검증과 최종 응답 공개 | [FinalizationService](../moduagent/runtime/_services/finalization.py) | 단계별 최종 응답은 대화 저장을 확인한 뒤 공개합니다. |
 | 저장 순서 | [PersistenceService](../moduagent/runtime/_services/persistence.py) | 실행 상태를 기록하기 전에 이벤트 순번을 예약하고 저장 성공 후에만 완료 이벤트를 보냅니다. |
 | 저장소 호환성과 재개 가능 여부 | [CheckpointWriter](../moduagent/runtime/_checkpoint_writer.py) | 쓰기 실패 시 이전 스냅샷만으로 재개를 권하지 않습니다. |
 | 실행 한도와 진행 여부 | [RunProgress](../moduagent/runtime/_services/progress.py) | 모델과 도구가 같은 실행의 진행 상태를 공유합니다. 다른 실행의 한도와 분리합니다. |
+| 실행 주체와 이벤트 식별자 | [AgentIdentity와 resolve_claims](../moduagent/runtime/_identity.py) | 실행별로 상위 실행 ID와 에이전트 버전을 고정하고 이벤트 식별자에서 테넌트와 사용자 정보를 제외합니다. |
+| 위임 재개와 실행 그룹 예산 | [bind_delegation과 validate_delegated_resume](../moduagent/runtime/_delegation.py) | 기존 그룹의 한도와 권한을 확인하고 상위 실행의 기한을 넘기지 않습니다. |
+| 오류 분류와 공개 범위 | [classify_exception과 outcome_summary](../moduagent/runtime/_failures.py) | 종료 사유, 재시도와 재개 가능 여부를 구분합니다. 진단 기록과 공개 결과는 같은 예외 분류를 사용합니다. |
 | 오류 기록 | [FailureRecorder](../moduagent/runtime/_services/diagnostics.py) | 진단 기록 실패가 원래 오류를 가리지 않아야 합니다. |
 | 스트림 대기열과 이벤트 필드 | [ServiceEvents와 EventBuffer](../moduagent/runtime/_services/events.py) | 도구 인자를 걸러 내고 소비자가 느릴 때 대기열 크기를 제한합니다. |
 | 이벤트 순번과 외부 수신자 | [EventDispatcher](../moduagent/runtime/_event_dispatcher.py) | 실행별로 순번과 발행 기록을 관리합니다. 실행 종료 시 해당 실행의 대기열과 작업만 해제합니다. |
@@ -138,6 +165,7 @@ flowchart TD
 ## 회귀 테스트
 
 ```bash
+python -m pytest -q tests/test_run_boundaries.py tests/test_delegation_runtime_v060.py tests/test_runtime_diagnostics_v041.py
 python -m pytest -q tests/test_execution_registry.py tests/test_direct_runtime.py
 python -m pytest -q tests/test_runtime_service_boundaries.py tests/test_response_lifecycle.py tests/test_coordinator_v04.py tests/test_models.py
 ```
