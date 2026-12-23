@@ -281,6 +281,8 @@ async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
             await _restore_context(context)
         return None
     request = await _verified_request(context, ticket)
+    if request.status in {"invalidated", "rejected", "expired"}:
+        run.count_tools("tool_rejected", len(request.calls))
     if request.status == "preparing":
         _check_expiry(ticket)
         await activate_approval(context)

@@ -328,14 +328,18 @@ class ToolService:
         registry = (
             self.executor.registry if isinstance(self.executor, ToolExecutor) else None
         )
+        state = context.run.policy_state
+        prior_intent = state.get("_moduagent_tool_intent")
+        candidates = set()
         for call in calls:
             tool = registry.get(call.name) if registry is not None else None
             if (
                 getattr(tool, "side_effect_level", None) not in ("none", "read")
                 or getattr(tool, "idempotent", False) is not True
             ):
-                context.run.policy_state["_moduagent_tool_intent"] = True
-                break
+                candidates.add(call.id)
+        if candidates:
+            state["_moduagent_tool_intent"] = True
         if policy and policy.approval:
             await consume_approval(context, calls)
         keys = [
@@ -408,6 +412,14 @@ class ToolService:
                 context.run.count_tools("tool_failures")
             else:
                 context.run.count_tools("tool_rejected")
+        # Only a returned built-in batch can establish non-invocation.
+        # Keep the durable pre-dispatch intent on cancellation or lost replies.
+        if registry is not None and candidates and not prior_intent:
+            candidates.difference_update(
+                item.call_id for item in outcome.results if not item.attempts
+            )
+            if not candidates:
+                state.pop("_moduagent_tool_intent", None)
         uncertain = False
         if registry is not None and keys:
             # Before dispatch all keys are candidates. A returned batch lets
@@ -417,7 +429,6 @@ class ToolService:
                 for item in outcome.results
                 if not item.attempts
             }
-            state = context.run.policy_state
             state["_moduagent_outcome_keys"] = [
                 key for key in state["_moduagent_outcome_keys"] if key not in unstarted
             ]

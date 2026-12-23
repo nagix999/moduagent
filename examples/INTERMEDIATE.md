@@ -1,6 +1,6 @@
 # Intermediate examples
 
-These examples target ModuAgent `0.20.0`. Complete the beginner path in
+These examples target ModuAgent `0.20.1`. Complete the beginner path in
 [`README.md`](README.md) first, then follow `10` → `11` → `12` → `13`. Each
 example is standalone. Examples `10`–`12` use deterministic application-owned
 data; example `13` uses operator-approved local files and a Docling Serve
@@ -12,7 +12,7 @@ without changing the Agent pattern.
 Install the exact version:
 
 ```bash
-python -m pip install "moduagent==0.20.0"
+python -m pip install "moduagent==0.20.1"
 ```
 
 Or, from this source checkout, use the current working tree:

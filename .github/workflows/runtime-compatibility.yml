@@ -58,8 +58,9 @@ jobs:
           0.17.1 0d08244659bc0aa876dc3be714f6042080af792510a79d38b2b519ba622ddd03
           0.18.0 772ecd2d335adf7181155d2feae35f9245611e2ad016b0480bb792c4a1173f3b
           0.19.0 6e4aaa7f27cd7cc60b0c6f5c669997dd7cba6ecb94db3c5e53336e4808af9a5a
+          0.20.0 db82a340472a4d9846f6232a32a13bcd3a3f1cd9b713e4b6517aecfe4d590d39
           WHEELS
-          test "$checked" -eq 8
+          test "$checked" -eq 9
       - name: Check sustained bounded execution and retained state
         run: python -m benchmarks.operations --seconds 120 --concurrency 8 --trace
 
