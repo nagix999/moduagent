@@ -1,10 +1,11 @@
 import asyncio
+import runpy
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 import moduagent as m
-from examples.registered_execution import WordCountEngine
 from moduagent.testing import (
     ScriptedModel,
     ScriptedTool,
@@ -113,7 +114,8 @@ def test_tool_validation_never_invokes_and_engine_does_not_execute():
     verify_tool(tool, sample={}).assert_passed(require_all=True)
     assert not verify_tool(tool, sample={"extra": "private"}).ok
     assert tool.calls == 0
-    engine = WordCountEngine()
+    path = Path(__file__).resolve().parents[1] / "examples" / "registered_execution.py"
+    engine = runpy.run_path(str(path))["WordCountEngine"]()
     verify_engine(engine, sample_state=3).assert_passed(require_all=True)
     assert not verify_engine(engine, sample_state=-1).ok
 
