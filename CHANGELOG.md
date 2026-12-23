@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.20.1
+
+- Block ambiguous interrupted Plan writes when legacy checkpoints lack tool outcomes. Preserve the original snapshot and its lookup keys.
+- Keep previous effects visible when a later approval is rejected, expired or invalidated. Count the rejected batch once.
+- Remove provisional intent only after confirming no risky call started. Keep earlier effects and interrupted batches conservative.
+- Test both normal approval and interrupted Plan recovery from nine earlier releases.
+
 ## 0.20.0
 
 - Add `moduagent.testing.verify_scenario` for absolute run outcomes, complete tool order, counters and application-provided checks. Missing requested data cannot silently pass.

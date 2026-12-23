@@ -47,15 +47,17 @@ def normalize_resume_safety(
     # Older Plan workers could persist STEP_RESULT after a failed
     # revision. No reliable evidence remains that the write was settled.
     common = snapshot.common_state
-    counts = checkpoint.policy_state.get("_moduagent_tool_counts", {})
+    # Workers before 0.15 did not persist counters. A missing failure
+    # counter alone cannot clear an interrupted write.
+    counts = checkpoint.policy_state.get("_moduagent_tool_counts")
+    has_outcomes = isinstance(counts, Mapping) and bool(counts.get("tool_successes"))
     if (
         snapshot.engine.engine_id == "plan"
         and snapshot.engine.state.get("phase") == "step_result"
         and common.status in {"failed", "cancelled"}
         and common.resume_safety == "resumable"
         and checkpoint.policy_state.get("_moduagent_outcome_keys")
-        and isinstance(counts, Mapping)
-        and counts.get("tool_failures")
+        and (not has_outcomes or counts.get("tool_failures"))
     ):
         snapshot = replace(
             snapshot, common_state=replace(common, resume_safety="manual_required")
@@ -91,7 +93,8 @@ def checkpoint_action(
     review: bool = False,
 ) -> str:
     if approval in {"rejected", "invalidated", "expired"}:
-        return "STOP"
+        # The decision applies only to the current batch.
+        return recovery_action(resumable=False, reconcile=attempted, review=review)
     if approval == "consumed":
         return "RECONCILE"
     resumable = safety in {"resumable", "terminal"}

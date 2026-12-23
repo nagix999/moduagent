@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 from contextlib import closing
 from pathlib import Path
 
@@ -9,8 +10,50 @@ import moduagent as m
 from moduagent.testing import ScriptedModel, ScriptedTool
 
 
+async def interrupted_plan(directory: Path, prepare: bool) -> None:
+    path = directory / "interrupted.json"
+    store = m.InMemoryCheckpointStore()
+    plan = {
+        "step_id": "s0",
+        "objective": "save",
+        "completion_criteria": ["saved"],
+        "expected_output": "receipt",
+        "dependencies": [],
+        "allowed_tools": ["save"],
+    }
+    model = ScriptedModel(
+        json.dumps({"steps": [plan]}),
+        m.ToolCall("a", "save"),
+        RuntimeError("revision unavailable"),
+    )
+    save = ScriptedTool("save", TimeoutError(), side_effect_level="write")
+    agent = m.Agent.create(
+        execution="plan",
+        instructions="Save.",
+        model=model,
+        tools=[save],
+        checkpoint_store=store,
+    )
+    if prepare:
+        result = await agent.run("save", session_id="demo")
+        assert save.calls == 1 and result.output is None
+        snapshot = await store.load_snapshot(result.run_id)
+        path.write_text(snapshot.to_json(), encoding="utf-8")
+        return
+    snapshot = m.RunSnapshot.from_json(path.read_bytes())
+    await store.save_snapshot(snapshot)
+    view = await agent.get_run_status(snapshot.run_id, session_id="demo")
+    assert view.requires_reconciliation and not view.can_resume
+    assert len(view.reconciliation_keys) == 1
+    blocked = await agent.resume(snapshot.run_id, session_id="demo")
+    assert blocked.error_summary["code"] == "checkpoint_resume_blocked"
+    assert save.calls == model.calls == 0
+    assert await store.load_snapshot(snapshot.run_id) == snapshot
+
+
 async def exercise(directory: Path, *, prepare: bool) -> None:
     print("Preparing" if prepare else "Resuming", m.__version__)
+    await interrupted_plan(directory, prepare)
     snapshot_path = directory / "paused.json"
     model = ScriptedModel(m.ToolCall("1", "save") if prepare else "done")
     save = ScriptedTool("save", "recorded", side_effect_level="write")
