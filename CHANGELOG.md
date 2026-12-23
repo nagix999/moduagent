@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.14.0
+
+- Provide scripted model and tool doubles, event order and count assertions,
+  and configuration checks in moduagent.testing.
+- Compare run reports across versions with the Python API or the new
+  `moduagent compare` command. Exclude prompt, output and argument contents.
+- Include an offline approval and resume example with execution budgets.
+
 ## 0.13.0
 
 - Bind an application-managed context reference to each reviewed batch.

@@ -10,7 +10,7 @@ Start with a normal model or Tool-calling loop. Add bounded Context Memory,
 validated Pydantic output, strict Plan-and-Execute, checkpoint recovery,
 Skills, and observability only when your application needs them.
 
-> Current version: **0.13.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
+> Current version: **0.14.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
 
 New to ModuAgent? Follow the five short steps below. They use the stable Quick
 API; the explicit component API remains available for advanced composition.
@@ -18,6 +18,11 @@ For runnable files that add only one concept at a time, start with the
 [beginner examples](https://github.com/nagix999/moduagent/blob/main/examples/README.md).
 When you are ready for multi-Tool workflows, continue with the
 [intermediate examples](https://github.com/nagix999/moduagent/blob/main/examples/INTERMEDIATE.md).
+
+Try the [offline test example](https://github.com/nagix999/moduagent/blob/main/examples/offline_testing.py)
+to exercise approval and resume with a scripted model and tool. Use
+`moduagent compare baseline.json candidate.json` to check two run reports
+for outcome changes and increases in calls or tokens.
 
 ## What ModuAgent provides
 
@@ -94,10 +99,10 @@ server; ModuAgent does not host a model itself.
 Install the package:
 
 ```bash
-python -m pip install "moduagent==0.13.0"
+python -m pip install "moduagent==0.14.0"
 ```
 
-If your package index does not contain `0.13.0` yet and you already have a 0.13
+If your package index does not contain `0.14.0` yet and you already have a 0.14
 source checkout, install it from the repository root:
 
 ```bash

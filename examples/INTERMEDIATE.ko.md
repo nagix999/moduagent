@@ -1,6 +1,6 @@
 # 중급 예제
 
-이 예제는 ModuAgent `0.13.0`를 기준으로 합니다. 먼저 [`README.md`](README.md)의
+이 예제는 ModuAgent `0.14.0`를 기준으로 합니다. 먼저 [`README.md`](README.md)의
 초급 과정을 마친 다음 `10` → `11` → `12` → `13` 순서로 진행하세요. 각 예제는
 독립적으로 실행할 수 있습니다. 예제 `10`–`12`는 애플리케이션이 소유한 결정론적
 데이터를 사용하고, 예제 `13`은 운영자가 승인한 로컬 파일과 Docling Serve endpoint를
@@ -12,7 +12,7 @@
 정확한 릴리스 버전을 설치합니다.
 
 ```bash
-python -m pip install "moduagent==0.13.0"
+python -m pip install "moduagent==0.14.0"
 ```
 
 또는 이 소스 체크아웃에서 현재 작업 트리를 사용합니다.
