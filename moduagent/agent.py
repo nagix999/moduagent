@@ -34,6 +34,7 @@ from moduagent.memory import ConversationMemoryPolicy
 from moduagent.messages import MessageRole
 from moduagent.models import ModelClient
 from moduagent.observability import DiagnosticSink, EventSink
+from moduagent.options import ObservabilityConfig, PersistenceConfig
 from moduagent.output import OutputCodec, PydanticOutputCodec
 from moduagent.output.replay import public_encoder, verify_structured_replay
 from moduagent.output.validation import (
@@ -62,7 +63,13 @@ class Agent:
 
     @classmethod
     def from_config(
-        cls, config: AgentConfig, *, model: ModelClient, **components: Any
+        cls,
+        config: AgentConfig,
+        *,
+        model: ModelClient,
+        persistence: PersistenceConfig | None = None,
+        observability: ObservabilityConfig | None = None,
+        **components: Any,
     ) -> Agent:
         """Reuse all AgentConfig values with the component options of create().
 
@@ -72,6 +79,16 @@ class Agent:
         if not isinstance(config, AgentConfig):
             raise TypeError("config must be an AgentConfig")
         settings = {f.name: getattr(config, f.name) for f in fields(AgentConfig)}
+        for group, expected in (
+            (persistence, PersistenceConfig),
+            (observability, ObservabilityConfig),
+        ):
+            if group is None:
+                continue
+            if not isinstance(group, expected):
+                raise TypeError(f"expected {expected.__name__}")
+            # Preserve identity of stores and sinks, including open connections.
+            settings.update({f.name: getattr(group, f.name) for f in fields(expected)})
         duplicates = settings.keys() & components.keys()
         if duplicates:
             raise TypeError("already set by config: " + ", ".join(sorted(duplicates)))

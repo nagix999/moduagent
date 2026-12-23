@@ -30,7 +30,11 @@ from moduagent.persistence import (
     RunCheckpoint,
     RunSnapshot,
 )
-from moduagent.run_state import RunStatusView, checkpoint_action
+from moduagent.run_state import (
+    RunStatusView,
+    checkpoint_action,
+    normalize_resume_safety,
+)
 from moduagent.runtime.context import validated_keys
 from moduagent.runtime._delegation import (
     bind_delegation,
@@ -609,22 +613,7 @@ class AgentRuntime(_RuntimeSupport):
             raise StateMigrationError(
                 "checkpoint engine does not match the configured engine"
             )
-        # Older Plan workers could persist STEP_RESULT after a failed
-        # revision. No reliable evidence remains that the write was settled.
-        common = snapshot.common_state
-        counts = checkpoint.policy_state.get("_moduagent_tool_counts", {})
-        if (
-            snapshot.engine.engine_id == "plan"
-            and snapshot.engine.state.get("phase") == "step_result"
-            and common.status in {"failed", "cancelled"}
-            and common.resume_safety == "resumable"
-            and checkpoint.policy_state.get("_moduagent_outcome_keys")
-            and isinstance(counts, Mapping)
-            and counts.get("tool_failures")
-        ):
-            snapshot = replace(
-                snapshot, common_state=replace(common, resume_safety="manual_required")
-            )
+        snapshot = normalize_resume_safety(snapshot, checkpoint)
         if not inspect_only and snapshot.common_state.resume_safety not in {
             "resumable",
             "terminal",

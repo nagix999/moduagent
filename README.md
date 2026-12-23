@@ -10,7 +10,7 @@ Start with a normal model or Tool-calling loop. Add bounded Context Memory,
 validated Pydantic output, strict Plan-and-Execute, checkpoint recovery,
 Skills, and observability only when your application needs them.
 
-> Current version: **0.18.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
+> Current version: **0.19.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
 
 New to ModuAgent? Follow the five short steps below. They use the stable Quick
 API; the explicit component API remains available for advanced composition.
@@ -105,10 +105,10 @@ server; ModuAgent does not host a model itself.
 Install the package:
 
 ```bash
-python -m pip install "moduagent==0.18.0"
+python -m pip install "moduagent==0.19.0"
 ```
 
-If your package index does not contain `0.18.0` yet and you already have a 0.18
+If your package index does not contain `0.19.0` yet and you already have a 0.19
 source checkout, install it from the repository root:
 
 ```bash
@@ -1190,6 +1190,12 @@ No. It is process-local and intended for examples, tests, and development.
 Use Redis or a durable custom store for multi-process or restart-safe systems.
 
 ## Public API map
+
+Prefer `Agent.create` for small applications. For reusable component groups, use
+`Agent.from_config` with `PersistenceConfig` and `ObservabilityConfig` from
+`moduagent.options`. The direct arguments remain supported. Validate custom
+adapters with `moduagent.testing` on every upgrade. Underscore modules, engine
+state internals and private policy keys can change between releases.
 
 | Need | Main API |
 |---|---|

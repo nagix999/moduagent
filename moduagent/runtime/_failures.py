@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from moduagent.approvals import ApprovalError
+from moduagent.run_state import recovery_action
 from moduagent.decision.planning import (
     _STEP_VALIDATION_CODES,
     _STEP_VALIDATION_LOCATIONS,
@@ -471,22 +472,17 @@ def recovery_metadata(run: RunContext, metadata: Mapping[str, Any]) -> dict[str,
     attempted = run.policy_state.get("_moduagent_tool_intent")
     if attempted or safety == "manual_required" or run.request.resume_run_id:
         summary["retryable"] = False
-    if summary.get("resumable"):
-        action = "RESUME"
-    elif attempted or summary.get("code") in {
-        "run_in_progress",
-        "run_lease_lost",
-        "approval_conflict",
-    }:
-        action = "RECONCILE"
-    elif summary.get("code") == "session_in_progress" and run.request.resume_run_id:
-        action = "RECONCILE"
-    elif safety == "manual_required" or summary.get("validation_action") == "review":
-        action = "MANUAL_REVIEW"
-    elif summary.get("retryable"):
-        action = "RETRY"
-    else:
-        action = "STOP"
+    code = summary.get("code")
+    conflict = code in {"run_in_progress", "run_lease_lost", "approval_conflict"}
+    if code == "session_in_progress" and run.request.resume_run_id:
+        conflict = True
+    review = summary.get("validation_action") == "review"
+    action = recovery_action(
+        resumable=bool(summary.get("resumable")),
+        reconcile=bool(attempted or conflict),
+        review=review or safety == "manual_required",
+        retryable=bool(summary.get("retryable")),
+    )
     keys = run.policy_state.get("_moduagent_outcome_keys")
     if action == "RECONCILE" and keys:
         metadata = {**metadata, "reconciliation_keys": tuple(keys)}

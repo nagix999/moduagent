@@ -13,6 +13,7 @@ from uuid import uuid4
 from moduagent.messages import Message, MessageRole
 from moduagent.models import ModelCapabilities, ModelChunk, ModelRequest, ModelResponse
 from moduagent.persistence.checkpoint import RunCheckpoint
+from moduagent.persistence.conversation import append_capability
 from moduagent.tools.base import ToolSchema
 
 
@@ -247,12 +248,20 @@ async def _checkpoint_probe(store: Any, key: str) -> None:
 
 
 async def verify_store(
-    store: Any, *, kind: str, exercise: bool = False
+    store: Any,
+    *,
+    kind: str,
+    exercise: bool = False,
+    require_idempotent_append: bool = False,
 ) -> ContractReport:
     """Exercise only disposable stores. Writes can evict unrelated records."""
     if type(exercise) is not bool:
         raise TypeError("exercise must be a boolean")
+    if type(require_idempotent_append) is not bool:
+        raise TypeError("require_idempotent_append must be a boolean")
     if kind == "checkpoint":
+        if require_idempotent_append:
+            raise ValueError("idempotent append applies only to conversation stores")
         checks = {
             "snapshot_methods": _methods(
                 store, "load_snapshot", "save_snapshot", "delete"
@@ -262,14 +271,12 @@ async def verify_store(
     elif kind == "conversation":
         checks = {"conversation_methods": _methods(store, "load", "append", "clear")}
         try:
-            once = (
-                getattr(
-                    store, "supports_idempotent_append", _methods(store, "append_once")
-                )
-                is True
-            )
-            if once:
-                checks["append_once"] = _methods(store, "append_once")
+            support = append_capability(store)
+            once = support.usable
+            if support.required or require_idempotent_append:
+                checks["append_once"] = support.available
+            if require_idempotent_append:
+                checks["explicit_idempotent_append"] = support.explicit
         except Exception:
             checks["append_once"] = False
             once = False

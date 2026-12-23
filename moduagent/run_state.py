@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 from moduagent.reconciliation import OutcomeCheck, ToolOutcome, check_tool_outcomes
+
+if TYPE_CHECKING:
+    from moduagent.persistence import RunCheckpoint, RunSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +40,48 @@ class RunStatusView:
         return await check_tool_outcomes(self, lookup)
 
 
+def normalize_resume_safety(
+    snapshot: RunSnapshot, checkpoint: RunCheckpoint
+) -> RunSnapshot:
+    """Normalize a validated legacy snapshot for inspection and resume."""
+    # Older Plan workers could persist STEP_RESULT after a failed
+    # revision. No reliable evidence remains that the write was settled.
+    common = snapshot.common_state
+    counts = checkpoint.policy_state.get("_moduagent_tool_counts", {})
+    if (
+        snapshot.engine.engine_id == "plan"
+        and snapshot.engine.state.get("phase") == "step_result"
+        and common.status in {"failed", "cancelled"}
+        and common.resume_safety == "resumable"
+        and checkpoint.policy_state.get("_moduagent_outcome_keys")
+        and isinstance(counts, Mapping)
+        and counts.get("tool_failures")
+    ):
+        snapshot = replace(
+            snapshot, common_state=replace(common, resume_safety="manual_required")
+        )
+    return snapshot
+
+
+def recovery_action(
+    *,
+    resumable: bool,
+    reconcile: bool,
+    review: bool,
+    retryable: bool = False,
+) -> str:
+    """Resolve competing actions for both terminal results and status queries."""
+    if resumable:
+        return "RESUME"
+    if reconcile:
+        return "RECONCILE"
+    if review:
+        return "MANUAL_REVIEW"
+    if retryable:
+        return "RETRY"
+    return "STOP"
+
+
 def checkpoint_action(
     safety: str,
     *,
@@ -48,14 +94,13 @@ def checkpoint_action(
         return "STOP"
     if approval == "consumed":
         return "RECONCILE"
-    if safety in {"resumable", "terminal"}:
-        if approval == "pending":
-            return "AWAIT_APPROVAL"
-        if completed:
-            return "STOP"
-        return "RESUME"
-    if attempted:
-        return "RECONCILE"
-    if review or safety == "manual_required":
-        return "MANUAL_REVIEW"
-    return "STOP"
+    resumable = safety in {"resumable", "terminal"}
+    if resumable and approval == "pending":
+        return "AWAIT_APPROVAL"
+    if resumable and completed:
+        return "STOP"
+    return recovery_action(
+        resumable=resumable,
+        reconcile=attempted,
+        review=review or safety == "manual_required",
+    )

@@ -33,6 +33,7 @@ from moduagent.observability import (
     NoopDiagnosticSink,
     NoopEventSink,
 )
+from moduagent.persistence.conversation import append_capability
 from moduagent.persistence import InMemoryCheckpointStore, InMemoryConversationStore
 from moduagent.tools import AgentTool, AllowAllAuthorizer
 
@@ -748,9 +749,7 @@ def _validate_required_bindings(
 
 
 def _supports_atomic_append(store: object) -> bool:
-    return getattr(store, "supports_idempotent_append", False) is True and callable(
-        getattr(store, "append_once", None)
-    )
+    return append_capability(store).explicit
 
 
 def _event_sink_is_unsafe(sink: object | None) -> bool:
