@@ -47,6 +47,11 @@ async def interrupted_plan(directory: Path, prepare: bool) -> None:
     assert len(view.reconciliation_keys) == 1
     blocked = await agent.resume(snapshot.run_id, session_id="demo")
     assert blocked.error_summary["code"] == "checkpoint_resume_blocked"
+    assert blocked.recovery_action == "MANUAL_REVIEW"
+    assert not blocked.reconciliation_keys
+    after = await agent.get_run_status(snapshot.run_id, session_id="demo")
+    assert after.requires_reconciliation and not after.can_resume
+    assert after.reconciliation_keys == view.reconciliation_keys
     assert save.calls == model.calls == 0
     assert await store.load_snapshot(snapshot.run_id) == snapshot
 

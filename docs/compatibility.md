@@ -61,6 +61,14 @@ git diff --no-index tests/public_api.json candidate.json
   totals. `tool_calls` measures budget consumption. Use `verify_scenario` for
   exact counts or complete order checks.
 
+### Blocked resume
+
+Stop retrying when `resume()` returns `checkpoint_resume_blocked`.
+`MANUAL_REVIEW` describes the rejected attempt. After authorization, call
+`get_run_status()` for the same run and session. An interrupted Plan with an
+uncertain write can still report `RECONCILE` and its original keys there.
+Missing keys on the failed attempt cannot rule out prior external effects.
+
 ## Rollout and rollback
 
 1. Pause intake. Separate active and waiting runs. Capture matching checkpoint
