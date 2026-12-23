@@ -48,6 +48,7 @@ class CommonRunState:
             "running",
             "waiting_for_model",
             "waiting_for_tools",
+            "waiting_for_approval",
             "completed",
             "failed",
             "cancelled",

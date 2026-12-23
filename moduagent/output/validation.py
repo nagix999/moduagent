@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from moduagent.approvals import ApprovalPolicy
 from moduagent.errors import ConfigurationError, OutputValidationError
 
 if TYPE_CHECKING:
@@ -98,6 +99,7 @@ class ExecutionPolicy:
     after_tools: PolicyCheck | None = field(default=None, repr=False)
     max_regenerations: int = 0
     allow_replan: bool = False
+    approval: ApprovalPolicy | None = None
 
     def __post_init__(self) -> None:
         for value in (self.name, self.version):
@@ -111,6 +113,8 @@ class ExecutionPolicy:
                 raise ConfigurationError(f"{stage} must be callable")
         if type(self.max_regenerations) is not int or self.max_regenerations < 0:
             raise ConfigurationError("max_regenerations must be a nonnegative integer")
+        if self.approval is not None and not isinstance(self.approval, ApprovalPolicy):
+            raise ConfigurationError("approval must be an ApprovalPolicy")
         if type(self.allow_replan) is not bool:
             raise ConfigurationError("allow_replan must be a bool")
 
@@ -121,6 +125,13 @@ class ExecutionPolicy:
             "hooks": [key for key in _HOOKS if getattr(self, key) is not None],
             "max_regenerations": self.max_regenerations,
             "allow_replan": self.allow_replan,
+            **(
+                {"approval": {
+                    "tools": list(self.approval.tools),
+                    "ttl_seconds": self.approval.ttl_seconds,
+                }}
+                if self.approval else {}
+            ),
         }
 
     async def check(

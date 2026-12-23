@@ -118,6 +118,16 @@ class RunLifecycle:
             state=self.engine.encode_state(self.state),
         )
 
+    async def pause_for_approval(self) -> None:
+        if self.context is None or not self.services.checkpointing_enabled:
+            raise ExecutionInvariantError("approval needs a durable checkpoint")
+        await self.services.checkpoints.write(
+            self.context,
+            self._snapshot(),
+            boundary=DurableBoundary.APPROVAL_PENDING,
+            timeout=self.services.remaining_seconds(self.context),
+        )
+
     async def checkpoint_safely(self) -> None:
         if (
             not self.cleanup_writes_allowed

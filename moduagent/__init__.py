@@ -1,4 +1,12 @@
 from moduagent.agent import Agent
+from moduagent.approvals import (
+    ApprovalError,
+    ApprovalPolicy,
+    ApprovalRequest,
+    ApprovalStore,
+    InMemoryApprovalStore,
+    SQLiteApprovalStore,
+)
 from moduagent.composition import (
     AgentSpec,
     PlanExecutionProfile,
@@ -315,11 +323,17 @@ from moduagent.tools import (
     tool,
 )
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 __all__ = [
     "__version__",
     "Agent",
+    "ApprovalError",
+    "ApprovalPolicy",
+    "ApprovalRequest",
+    "ApprovalStore",
+    "InMemoryApprovalStore",
+    "SQLiteApprovalStore",
     "AgentConfig",
     "AgentDefinition",
     "AgentDefinitionConflictError",

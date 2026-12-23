@@ -466,6 +466,14 @@ def compose_agent(
         outcome_only=custom and bool(requirements or validators or execution_policy),
     )
     if contract.enabled:
+        if contract.policy and contract.policy.approval:
+            if checkpoint_store is None or custom:
+                raise ConfigurationError(
+                    "approval requires Standard or Plan and a checkpoint_store"
+                )
+            for name in contract.policy.approval.tools:
+                if name not in tool_registry:
+                    raise ConfigurationError(f"unknown approval tool: {name}")
         if custom and getattr(execution_engine, "outcome_only", False) is not True:
             raise ConfigurationError(
                 "result checks require Standard or Plan or an outcome-only engine"

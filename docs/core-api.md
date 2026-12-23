@@ -5,7 +5,7 @@
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.9.0
+python -m pip install moduagent==0.10.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -360,6 +360,42 @@ def inventory_agent(model, confirmed_count: int):
 자동으로 취소되지 않습니다. [복구 지침](operations.md)에 따라 처리하세요.
 전체 예시는 [WAF 분석](../examples/triage_waf_logs.py)과
 [RAG 인덱스 관리](../examples/14_rag_index_manager/agent.py)에서 확인할 수 있습니다.
+
+## 도구 실행 승인
+
+Standard와 Plan에서 `ExecutionPolicy`의 `approval`에
+`ApprovalPolicy(store=reviews, tools=("record_ticket",), ttl_seconds=900)`를
+전달하고 `checkpoint_store`를 설정합니다. 도구 목록이 비어 있으면 모든 도구가
+대상입니다. 한 묶음에 대상 도구가 하나라도 있으면 전체 묶음을 멈춥니다.
+[실행 가능한 예제](../examples/tool_approval.py)를 참고하세요.
+
+1. `agent.run()`이 `FinishReason.WAITING_FOR_APPROVAL`을 반환하면
+   `result.approval_id`와 실행 ID를 보관하세요. 공개 스트림의 마지막 이벤트는
+   `RUN_PAUSED`입니다. 대기 중에는 도구를 호출하거나 대화에 답변을 추가하지 않습니다.
+2. 애플리케이션이 검토자의 권한을 확인하고 `await reviews.get(result.approval_id)`로
+   실제 호출 전체를 검토합니다. `await reviews.decide(result.approval_id, approved=True, reviewer=reviewer_id)`로
+   승인하거나 `approved=False`로 거절합니다. 검토자 ID는 기록용입니다.
+   인증과 권한 확인은 애플리케이션 책임입니다. 모델이 도구로 결정 API에 접근하도록
+   노출하지 마세요.
+3. 같은 세션과 같은 JSON 형식의 사용자 컨텍스트로 `agent.resume()`을 호출합니다.
+   결정 전에는 같은 ID로 대기합니다. 승인 후에는 모델에 호출을 다시 요청하지 않고
+   저장된 호출을 사용하며 기존 도구 권한 검사도 적용합니다. 거절이나 만료 시
+   실행을 종료합니다. 후속 묶음에는 새 승인이 필요합니다.
+
+`InMemoryApprovalStore`는 단일 프로세스 테스트용입니다. `SQLiteApprovalStore(path)`는
+같은 파일을 사용하는 애플리케이션에서 결정과 사용을 원자적으로 처리합니다.
+민감한 도구 인수가 원문으로 남을 수 있으므로 저장 위치와 접근 권한, 보관 및 삭제
+정책을 설정하고 사용 후 `close()`를 호출하세요. 만료는 자동 삭제를 의미하지 않습니다.
+분산 환경에서는 `ApprovalStore` 계약을 구현하는 공유 저장소와 실행권을 관리하는
+체크포인트 저장소를 함께 사용하세요. 체크포인트 보존 시간은 검토 시간보다 길어야 합니다.
+대기 중에는 세션 잠금을 유지하지 않습니다. 기존 도구의 임시 출력은 체크포인트에
+저장되지 않으므로 후속 단계에 필요한 업무 데이터는 애플리케이션에서 관리하세요.
+
+승인 한 건은 한 묶음에 한 번만 사용합니다. 승인 사용 직후 프로세스가 종료되면
+도구가 실제로 실행됐는지 외부 시스템에서 확인해야 합니다. `RECONCILE` 응답에는
+자동 재시도를 피하세요. 외부 변경에 대한 중복 방지와 도구 내부 재시도 정책은
+별도로 설계해야 합니다. 이 기능은 기존 Production 프로필의 쓰기 제한을 해제하지
+않습니다. 위임된 자식 실행과 사용자 정의 엔진은 승인 대기를 지원하지 않습니다.
 
 ## 실행 정책
 

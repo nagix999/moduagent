@@ -56,6 +56,7 @@ class EventType(str, Enum):
     FINAL_DELTA = "final_delta"
     FINALIZATION_COMPLETED = "finalization_completed"
     RETRY = "retry"
+    RUN_PAUSED = "run_paused"
     RUN_COMPLETED = "run_completed"
     RUN_FAILED = "run_failed"
 

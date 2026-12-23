@@ -14,6 +14,7 @@ from moduagent.errors import (
     SkillError,
     ToolInvocationError,
 )
+from moduagent.execution._approval import consume_approval
 from moduagent.execution.base import EngineContext
 from moduagent.messages import ToolCall
 from moduagent.persistence._lease import RedisRunLease
@@ -261,6 +262,8 @@ class ToolService:
             ):
                 context.run.policy_state["_moduagent_tool_intent"] = True
                 break
+        if policy and policy.approval:
+            await consume_approval(context, calls)
         await self.persistence.before_tools(context)
         for call in calls:
             await self.events.defer_event(

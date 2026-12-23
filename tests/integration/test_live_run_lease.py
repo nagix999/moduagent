@@ -252,5 +252,61 @@ def test_session_lease_rejects_a_different_run_and_fences_stale_history():
     asyncio.run(scenario())
 
 
+def test_approved_batch_survives_redis_checkpoint_reload(tmp_path):
+    from moduagent import ApprovalPolicy, ExecutionPolicy, SQLiteApprovalStore
+
+    async def scenario():
+        prefix = f"approval:{uuid4().hex}:"
+        async with client() as redis:
+            model = Model(False)
+
+            @tool
+            async def record() -> str:
+                """Record an approved test ticket."""
+                await redis.incr(prefix + "tickets")
+                return "saved"
+
+            def build(db):
+                return Agent.create(
+                    instructions="Record.",
+                    model=model,
+                    tools=[record],
+                    execution_policy=ExecutionPolicy(
+                        "review", "1", approval=ApprovalPolicy(db)
+                    ),
+                    conversation_store=RedisConversationStore(
+                        redis, key_prefix=prefix + "history:"
+                    ),
+                    checkpoint_store=RedisCheckpointStore(
+                        redis,
+                        key_prefix=prefix + "runs:",
+                        ttl_seconds=60,
+                        lease_ttl_seconds=3,
+                        serialize_sessions=True,
+                    ),
+                )
+
+            path = tmp_path / "approval.db"
+            db = SQLiteApprovalStore(path)
+            try:
+                first = await build(db).run("Q", session_id="s")
+                assert first.approval_id
+                assert not await redis.exists(prefix + "tickets")
+                db.close()
+                db = SQLiteApprovalStore(path)
+                await db.decide(first.approval_id, approved=True, reviewer="alice")
+                result = await build(db).resume(first.run_id, session_id="s")
+                assert result.unwrap() == "ok"
+                assert await redis.get(prefix + "tickets") == "1"
+                assert model.calls == 2
+            finally:
+                db.close()
+                keys = [k async for k in redis.scan_iter(match=prefix + "*")]
+                if keys:
+                    await redis.delete(*keys)
+
+    asyncio.run(scenario())
+
+
 if __name__ == "__main__":
     asyncio.run(worker(sys.argv[1], sys.argv[2] == "first"))

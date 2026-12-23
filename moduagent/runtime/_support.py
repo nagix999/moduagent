@@ -35,7 +35,7 @@ from moduagent.persistence import (
 from moduagent.persistence._lease import RedisRunLease
 from moduagent.persistence.conversation import append_with_lease
 from moduagent.runtime._delegation import run_deadlines
-from moduagent.runtime._event_dispatcher import EventDispatcher
+from moduagent.runtime._event_dispatcher import TERMINAL_EVENT_TYPES, EventDispatcher
 from moduagent.runtime._services.memory import MemoryService
 from moduagent.runtime.context import AgentResult, RunContext, RunRequest
 from moduagent.runtime.events import AgentEvent, EventType, EventVisibility
@@ -160,7 +160,7 @@ class _RuntimeSupport(ABC):
     async def execute(self, request: RunRequest) -> AgentResult:
         result: AgentResult | None = None
         async for event in self._events(request, stream_model=False):
-            if event.type in (EventType.RUN_COMPLETED, EventType.RUN_FAILED):
+            if event.type in TERMINAL_EVENT_TYPES:
                 candidate = event.data.get("result")
                 if isinstance(candidate, AgentResult):
                     result = candidate
@@ -199,7 +199,7 @@ class _RuntimeSupport(ABC):
             if isinstance(phase, str) and phase:
                 data["phase"] = phase
             return replace(event, data=data)
-        if event.type not in {EventType.RUN_COMPLETED, EventType.RUN_FAILED}:
+        if event.type not in TERMINAL_EVENT_TYPES:
             return event
         result = event.data.get("result")
         if not isinstance(result, AgentResult):
@@ -247,6 +247,9 @@ class _RuntimeSupport(ABC):
                 "recovery_action",
             }
         }
+        if event.type is EventType.RUN_PAUSED:
+            public_metadata["approval_id"] = result.approval_id
+            public_metadata["run_usage"] = dict(result.run_usage)
         projected = replace(
             result,
             messages=messages,

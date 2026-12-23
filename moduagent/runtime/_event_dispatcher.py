@@ -24,7 +24,7 @@ from moduagent.runtime.events import (
 )
 
 
-TERMINAL_EVENT_TYPES = frozenset({EventType.RUN_COMPLETED, EventType.RUN_FAILED})
+TERMINAL_EVENT_TYPES = frozenset({EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_PAUSED})
 _PUBLIC_STREAM_EVENT_TYPES = frozenset(
     {
         EventType.MODEL_DELTA,

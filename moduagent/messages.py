@@ -152,6 +152,7 @@ class Usage:
 
 
 class FinishReason(str, Enum):
+    WAITING_FOR_APPROVAL = "waiting_for_approval"
     COMPLETED = "completed"
     MAX_STEPS = "max_steps"
     MAX_TOOL_CALLS = "max_tool_calls"
