@@ -43,9 +43,7 @@ def preflight(agent: Any) -> tuple[Finding, ...]:
     if len(required) > limits.max_tool_calls or (
         limits.max_tool_calls == 0 and (writes or (review and spec.tools))
     ):
-        findings.append(
-            Finding("tool_budget", "Allow for required or reviewed calls.")
-        )
+        findings.append(Finding("tool_budget", "Allow for required or reviewed calls."))
     if spec.execution_profile.kind in {"standard", "plan"}:
         needs_tools = bool(required or writes or (review and spec.tools))
         minimum = 1 + int(output["staged_finalization"]) + int(needs_tools)
