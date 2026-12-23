@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -20,19 +21,49 @@ REPLAY_KEY = "_moduagent_output_replay"
 _SUPPORTED = ("finish_reason", "token_counts")
 
 
-def public_response(response: ModelResponse, output: Any) -> ModelResponse:
+def _encode(output: Any) -> str:
+    if isinstance(output, str):
+        return output
+    if hasattr(output, "model_dump_json"):
+        return output.model_dump_json(round_trip=True, by_alias=True)
+    # Response codecs can return (text, response metadata...).
+    if isinstance(output, tuple) and output and isinstance(output[0], str):
+        return output[0]
+    if output is not None and not isinstance(
+        output, (bool, int, float, list, dict, tuple)
+    ):
+        # Opaque objects are available on AgentResult only.
+        return ""
+    return json.dumps(
+        output, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    )
+
+
+def public_encoder(codec: OutputCodec) -> Callable[[Any], str] | None:
+    if type(codec) is TextOutputCodec:
+        return None
+    return getattr(codec, "encode_public", None) or _encode
+
+
+def public_response(
+    response: ModelResponse, output: Any, encoder: Callable[[Any], str] | None = None
+) -> ModelResponse:
     """Publish exactly the structured data the application accepted."""
     try:
-        content = output.model_dump_json(round_trip=True, by_alias=True)
+        content = (encoder or _encode)(output)
+        if not isinstance(content, str):
+            raise TypeError
     except Exception:
         raise OutputValidationError("cannot serialize structured output") from None
     return replace(response, message=replace(response.message, content=content))
 
 
-def verify_structured_replay(output: Any, content: str) -> None:
+def verify_structured_replay(
+    output: Any, content: str, encoder: Callable[[Any], str] | None = None
+) -> None:
     """A second decode must preserve all public fields, including defaults."""
     try:
-        actual = output.model_dump_json(round_trip=True, by_alias=True)
+        actual = (encoder or _encode)(output)
     except Exception:
         actual = None
     if actual is None or actual != content:
@@ -42,6 +73,12 @@ def verify_structured_replay(output: Any, content: str) -> None:
 def replay_fields(codec: OutputCodec) -> tuple[str, ...] | None:
     """Unknown codecs, including subclasses overriding decode, must opt in."""
     if type(codec) in (TextOutputCodec, PydanticOutputCodec, StepResultCodec):
+        return ()
+    if (
+        isinstance(codec, PydanticOutputCodec)
+        and type(codec).decode is PydanticOutputCodec.decode
+        and not hasattr(codec, "encode_public")
+    ):
         return ()
     fields = getattr(codec, "replay_fields", None)
     if not isinstance(fields, tuple) or any(k not in _SUPPORTED for k in fields):

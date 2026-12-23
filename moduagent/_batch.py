@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from copy import deepcopy
 from typing import Any, cast
 
 from moduagent.runtime.context import AgentResult
@@ -40,7 +41,7 @@ async def run_batch(
     if not inputs:
         return []
     # Validate the entire request before scheduling any model or tool work.
-    context = None if user_context is None else dict(user_context)
+    context = None if user_context is None else deepcopy(dict(user_context))
     results: list[AgentResult | None] = [None] * len(inputs)
     items = enumerate(inputs)
 
@@ -50,7 +51,7 @@ async def run_batch(
             results[index] = await run(
                 text,
                 session_id=sessions[index] if sessions is not None else None,
-                user_context=context,
+                user_context=deepcopy(context),
             )
 
     tasks = [

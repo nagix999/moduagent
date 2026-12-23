@@ -8,7 +8,7 @@ from dataclasses import replace
 from functools import partial
 from typing import Any
 
-from moduagent.approvals import ApprovalError
+from moduagent.approvals import ApprovalError, TerminalApprovalError
 from moduagent._descriptors import engine_configuration_fingerprint
 from moduagent.errors import (
     CheckpointNotFoundError,
@@ -22,7 +22,7 @@ from moduagent.execution.base import EngineContext, EngineOutcome
 from moduagent.messages import FinishReason, Message
 from moduagent.models import ModelCapabilities
 from moduagent.output import PydanticOutputCodec
-from moduagent.output.replay import replay_fields
+from moduagent.output.replay import public_encoder, replay_fields
 from moduagent.persistence import (
     CheckpointStore,
     RedisCheckpointStore,
@@ -232,7 +232,8 @@ class AgentRuntime(_RuntimeSupport):
                 model_capabilities=self._model_capabilities(),
                 output_replay_fields=replay_fields(self.output_codec),
                 result_contract=self.result_contract,
-                structured_output=type(self.output_codec) is PydanticOutputCodec,
+                structured_output=isinstance(self.output_codec, PydanticOutputCodec),
+                public_encoder=public_encoder(self.output_codec),
             )
             lifecycle.bind(engine_context)
             if setup_error is not None:
@@ -366,7 +367,10 @@ class AgentRuntime(_RuntimeSupport):
                 context.primary_failure = None
                 lifecycle.cleanup_writes_allowed = False
                 services.checkpoints.invalidate()
-            if isinstance(exc, ApprovalError):
+            if isinstance(exc, TerminalApprovalError):
+                context.policy_state.pop("_moduagent_pending_approval", None)
+                context.metadata["_moduagent_resume_safety"] = "not_resumable"
+            elif isinstance(exc, ApprovalError):
                 # Do not let an invalid or losing claimant replace the pending
                 # snapshot or save provisional conversation history.
                 lifecycle.cleanup_writes_allowed = False
@@ -381,7 +385,10 @@ class AgentRuntime(_RuntimeSupport):
                 context, exc, details, self.output_codec
             )
             normalize_skill_resource_messages(context)
-            await lifecycle.save_interrupted()
+            if isinstance(exc, TerminalApprovalError):
+                await lifecycle.checkpoint_safely()
+            else:
+                await lifecycle.save_interrupted()
             if lease is not None and lease.lost.done():
                 # Failure during best-effort cleanup must not advertise resume.
                 exc = RunLeaseLostError("run lease lost")

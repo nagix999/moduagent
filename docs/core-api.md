@@ -5,7 +5,7 @@
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.11.0
+python -m pip install moduagent==0.11.1
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -532,3 +532,12 @@ agent = Agent(
 - timeout, checkpoint, observability: [Operations](operations.md)
 - 0.4에서 업그레이드: [0.5 마이그레이션](migration-0.5.md)
 - 0.3.2에서 업그레이드: [0.4 마이그레이션](migration-0.4.md)
+
+### 공개 출력과 일괄 실행의 격리
+
+Pydantic 출력은 검증된 객체를 JSON으로 변환합니다. 사용자 정의 코덱은
+`encode_public(output) -> str`로 대화 기록과 스트림에 표시할 내용을 정할 수 있습니다.
+기본값은 문자열, Pydantic JSON, 첫 항목이 문자열인 튜플의 첫 항목 또는 JSON 값입니다.
+별도 변환기가 없는 불투명 객체는 결과 객체로만 반환되며 공개 텍스트는 비어 있습니다.
+`run_many`는 항목별로 `user_context`를 깊은 복사하므로 복사 가능한 값만 전달하세요.
+검증된 승인 거절과 만료는 대화에 입력을 남기지 않고 실행을 종료합니다.

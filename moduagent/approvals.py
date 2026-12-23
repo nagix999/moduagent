@@ -23,6 +23,10 @@ class ApprovalError(ModuAgentError):
         super().__init__(code)
 
 
+class TerminalApprovalError(ApprovalError):
+    """Only a verified rejection or expiration can close a pending run."""
+
+
 @dataclass(frozen=True, slots=True)
 class ApprovalRequest:
     approval_id: str

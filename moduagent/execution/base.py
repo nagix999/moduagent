@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
@@ -137,6 +137,9 @@ class EngineContext:
     output_replay_fields: tuple[str, ...] | None = ()
     result_contract: ResultContract = ResultContract()
     structured_output: bool = False
+    public_encoder: Callable[[Any], str] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if not isinstance(self.run, RunContext):
