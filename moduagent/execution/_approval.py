@@ -6,6 +6,7 @@ import hashlib
 import json
 import time
 import uuid
+from collections.abc import Iterable
 from typing import Any
 
 from moduagent.approvals import (
@@ -22,7 +23,7 @@ from moduagent.execution.base import (
 )
 from moduagent.messages import FinishReason, MessageRole, ToolCall
 from moduagent.resume_context import ResumeContext
-from moduagent.tools import ToolExecutionContext
+from moduagent.tools import ToolExecutionContext, ToolSchema
 
 
 _PENDING = "_moduagent_pending_approval"
@@ -112,6 +113,26 @@ def paused(context: EngineContext) -> EngineEmission:
     )
 
 
+def tool_batch_cost(
+    context: EngineContext,
+    calls: tuple[ToolCall, ...],
+    schemas: Iterable[ToolSchema],
+    *,
+    used: int,
+    limit: int,
+) -> int | None:
+    """Count fresh requests once. Only charge after admission and approval."""
+    run = context.run
+    if _PENDING not in run.policy_state:
+        run.count_tools("tool_requests", len(calls))
+    exempt = {schema.name for schema in schemas if not schema.counts_toward_tool_limit}
+    cost = sum(call.name not in exempt for call in calls)
+    if used + cost > limit:
+        run.count_tools("tool_rejected", len(calls))
+        return None
+    return cost
+
+
 async def request_approval(
     context: EngineContext,
     calls: tuple[ToolCall, ...],
@@ -122,8 +143,6 @@ async def request_approval(
 ) -> bool:
     policy = _policy(context)
     run = context.run
-    if _PENDING not in run.policy_state:
-        run.count_tools("tool_requests", len(calls))
     review = bool(policy and policy.required(calls))
     prepare = getattr(services, "preflight_tools", None)
     if not review or policy is None:

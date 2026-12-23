@@ -23,7 +23,12 @@ from moduagent.decision.planning import (
     _STEP_VALIDATION_CODES,
     _STEP_VALIDATION_LOCATIONS,
 )
-from moduagent.execution._approval import paused, request_approval, reviewed_calls
+from moduagent.execution._approval import (
+    paused,
+    request_approval,
+    reviewed_calls,
+    tool_batch_cost,
+)
 from moduagent.execution._finalization import (
     FinalAnswer,
     decode_replay,
@@ -676,13 +681,14 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
         calls = tuple(decision.tool_calls)
         budget = services.budget(context)
         schemas = self._step_tool_schemas(context, services, step)
-        exempt_tools = {
-            schema.name for schema in schemas if not schema.counts_toward_tool_limit
-        }
-        counted_calls = sum(call.name not in exempt_tools for call in calls)
-        if context.run.tool_call_count + counted_calls > budget.max_tool_calls:
-            context.run.count_tools("tool_requests", len(calls))
-            context.run.count_tools("tool_rejected", len(calls))
+        counted_calls = tool_batch_cost(
+            context,
+            calls,
+            schemas,
+            used=context.run.tool_call_count,
+            limit=budget.max_tool_calls,
+        )
+        if counted_calls is None:
             legacy = state.to_legacy()
             legacy.validation_error = "tool call limit exceeded"
             for call in calls:

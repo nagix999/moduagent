@@ -50,6 +50,7 @@ from moduagent.output.validation import (
     ResultValidator,
     ToolCalledExactlyOnce,
 )
+from moduagent.persistence.conversation import append_capability
 from moduagent.persistence import (
     CheckpointStore,
     ConversationStore,
@@ -888,10 +889,7 @@ def _warn_if_agent_tool_shares_conversation_store(
 
 
 def _supports_idempotent_append(store: ConversationStore) -> bool:
-    method = getattr(store, "append_once", None)
-    if not callable(method):
-        return False
-    return getattr(store, "supports_idempotent_append", True) is True
+    return append_capability(store).usable
 
 
 def _validate_required_engine_capabilities(

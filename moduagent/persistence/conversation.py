@@ -18,6 +18,34 @@ from moduagent.persistence._sync import call_maybe_async
 _SERIALIZATION_VERSION = 1
 
 
+@dataclass(frozen=True, slots=True)
+class AppendCapability:
+    """A legacy method may be inferred locally, never in strict profiles."""
+
+    available: bool
+    declared: bool
+    required: bool
+
+    @property
+    def usable(self) -> bool:
+        return self.available and self.required
+
+    @property
+    def explicit(self) -> bool:
+        return self.available and self.declared
+
+
+def append_capability(store: object) -> AppendCapability:
+    missing = object()
+    declaration = getattr(store, "supports_idempotent_append", missing)
+    method = callable(getattr(store, "append_once", None))
+    return AppendCapability(
+        available=method,
+        declared=declaration is True,
+        required=declaration is True or (declaration is missing and method),
+    )
+
+
 class ConversationStoreCapacityError(PersistenceError):
     """An in-memory conversation cannot fit within its configured capacity."""
 
@@ -192,9 +220,7 @@ class ScopedConversationStore:
         self._supports_bounded_load_tail = getattr(
             store, "supports_bounded_load_tail", False
         ) is True and callable(getattr(store, "load_tail", None))
-        self._supports_idempotent_append = getattr(
-            store, "supports_idempotent_append", False
-        ) is True and callable(getattr(store, "append_once", None))
+        self._supports_idempotent_append = append_capability(store).explicit
 
     @property
     def store(self) -> ConversationStore:

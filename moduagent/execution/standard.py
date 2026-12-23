@@ -10,7 +10,12 @@ from typing import Any, Protocol, runtime_checkable
 from moduagent.approvals import ApprovalError
 from moduagent.decision import DecisionKind, ExecutionDecision
 from moduagent.errors import ModuAgentError, UncertainToolOutcome
-from moduagent.execution._approval import paused, request_approval, reviewed_calls
+from moduagent.execution._approval import (
+    paused,
+    request_approval,
+    reviewed_calls,
+    tool_batch_cost,
+)
 from moduagent.execution._finalization import (
     FinalAnswer,
     decode_replay,
@@ -499,13 +504,14 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                 )
 
             calls = tuple(decision.tool_calls)
-            exempt_tools = {
-                schema.name for schema in tools if not schema.counts_toward_tool_limit
-            }
-            counted_calls = sum(call.name not in exempt_tools for call in calls)
-            if state.tool_call_count + counted_calls > budget.max_tool_calls:
-                context.run.count_tools("tool_requests", len(calls))
-                context.run.count_tools("tool_rejected", len(calls))
+            counted_calls = tool_batch_cost(
+                context,
+                calls,
+                tools,
+                used=state.tool_call_count,
+                limit=budget.max_tool_calls,
+            )
+            if counted_calls is None:
                 for call in calls:
                     rejected = ToolResult.failed(
                         call_id=call.id,

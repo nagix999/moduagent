@@ -33,7 +33,7 @@ from moduagent.persistence import (
     RedisCheckpointStore,
 )
 from moduagent.persistence._lease import RedisRunLease
-from moduagent.persistence.conversation import append_with_lease
+from moduagent.persistence.conversation import append_capability, append_with_lease
 from moduagent.runtime._delegation import run_deadlines
 from moduagent.runtime._event_dispatcher import TERMINAL_EVENT_TYPES, EventDispatcher
 from moduagent.runtime._services.memory import MemoryService
@@ -823,13 +823,8 @@ class _RuntimeSupport(ABC):
             return
         if not context.new_messages:
             return
-        append_once = getattr(self.conversation_store, "append_once", None)
-        supports_idempotent = getattr(
-            self.conversation_store,
-            "supports_idempotent_append",
-            callable(append_once),
-        )
-        if callable(append_once) and supports_idempotent is True:
+        if append_capability(self.conversation_store).usable:
+            append_once = self.conversation_store.append_once
             raw_batch = context.metadata.get(_PERSISTENCE_BATCH_METADATA_KEY, 0)
             if type(raw_batch) is not int or raw_batch < 0:
                 raise ValueError("conversation persistence batch is invalid")

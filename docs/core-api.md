@@ -1,11 +1,11 @@
 # ModuAgent Core API
 
-이 문서는 0.18에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
+이 문서는 0.19에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
 
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.18.0
+python -m pip install moduagent==0.19.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -56,6 +56,25 @@ asyncio.run(main())
 우선합니다. 같은 설정을 두 번 넘기면 오류가 납니다. 간단한 실행에는
 `Agent.create()`, 엔진 인스턴스 직접 주입에는 `Agent(...)`를 사용하세요.
 
+저장소와 이벤트 수집기를 여러 에이전트에서 재사용할 때는 필요한 설정만 묶을 수 있습니다.
+아래 예제의 저장소와 수집기는 애플리케이션이 생성하고 종료합니다. 복제하지 않으므로
+공유할 수 있는 세션과 접근 권한을 먼저 확인하세요.
+
+```python
+from moduagent import Agent, AgentConfig
+from moduagent.options import ObservabilityConfig, PersistenceConfig
+
+agent = Agent.from_config(
+    AgentConfig("support", "문의에 답하세요."),
+    model=model,
+    persistence=PersistenceConfig(checkpoint_store=checkpoints),
+    observability=ObservabilityConfig(event_sink=events),
+)
+```
+
+묶음을 지정하면 그 묶음의 기본값에 해당하는 개별 인수도 중복 지정할 수 없습니다.
+단순 실행에는 기존처럼 `Agent.create`를 사용해도 됩니다.
+
 [실행 예제](../examples/extension_checks.py)는 `python -m examples.extension_checks`로
 확인할 수 있습니다. 검사 함수는 `moduagent.testing`에서 가져옵니다.
 
@@ -65,6 +84,12 @@ asyncio.run(main())
 | `verify_tool(tool)` | 스키마 직렬화와 메서드 확인 | `sample={...}`로 입력 검증기만 실행 |
 | `verify_engine(engine, sample_state=state)` | 엔진 식별자와 상태의 JSON 왕복 확인 | 엔진 실행과 이전 버전 이관은 별도 테스트 필요 |
 | `await verify_store(store, kind="checkpoint")` | 스냅샷 메서드 확인 | `kind="conversation"`이면 대화 저장소 검사 |
+
+일반 대화 저장소는 지원 선언을 생략해도 호출 가능한 `append_once`가 있으면 사용합니다.
+`supports_idempotent_append=False`이면 사용하지 않습니다. 운영용 어댑터는
+`verify_store(store, kind="conversation", require_idempotent_append=True)`로
+명시적 지원 선언과 메서드를 모두 확인하세요. 실제 중복 방지 동작을 확인할 때는
+빈 테스트 저장소에서만 `exercise=True`를 함께 지정하세요.
 
 기본값으로 모델 요청과 저장소 쓰기를 생략합니다. `live=True`는 채팅과
 선택한 지원 기능마다 합성 입력을 한 번씩 모델에 보내므로 비용이 들 수 있습니다.

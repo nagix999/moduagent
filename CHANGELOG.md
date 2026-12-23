@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.19.0
+
+- Share tool request counting and budget checks between Standard and Plan, and share recovery decisions between result and checkpoint views.
+- Resolve append-once capabilities consistently in runtime, profiles, scopes and contract tests. `verify_store(..., require_idempotent_append=True)` checks an explicit declaration and method.
+- Group reusable stores and sinks with `moduagent.options.PersistenceConfig` and `ObservabilityConfig` in `Agent.from_config`. Existing calls and component identities are preserved.
+
 ## 0.18.0
 
 - Stop Standard and Plan after an attempted, unsuccessful declared write. Ordered batches retain outcome lookup keys for started writes and reject later calls. Existing same-call retry safety rules still apply.
