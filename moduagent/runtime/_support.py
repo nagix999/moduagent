@@ -249,7 +249,7 @@ class _RuntimeSupport(ABC):
         }
         if event.type is EventType.RUN_PAUSED:
             public_metadata["approval_id"] = result.approval_id
-            public_metadata["run_usage"] = dict(result.run_usage)
+        public_metadata["run_usage"] = dict(result.run_usage)
         projected = replace(
             result,
             messages=messages,

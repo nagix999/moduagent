@@ -251,6 +251,10 @@ _EXCEPTION_KINDS = (
 
 
 def classify_exception(error: Exception) -> ExceptionDetails:
+    if isinstance(error, UnsafeResume):
+        return ExceptionDetails(
+            "recovery", "checkpoint_resume_blocked", "persistence", "resume"
+        )
     if isinstance(error, ApprovalError):
         return ExceptionDetails("approval", error.code, "runtime", "approval")
     if isinstance(error, ModelTurnBudgetExceeded):
@@ -297,8 +301,8 @@ def public_error(error: Exception, *, legacy_direct: bool) -> str:
     if isinstance(error, asyncio.TimeoutError):
         return "run timed out"
     if isinstance(error, StateMigrationError):
-        if legacy_direct and isinstance(error, UnsafeResume):
-            return str(error)
+        if isinstance(error, UnsafeResume):
+            return str(error) if legacy_direct else "checkpoint is not safely resumable"
         return "checkpoint state migration failed"
     if isinstance(error, CheckpointNotFoundError):
         return "checkpoint not found"

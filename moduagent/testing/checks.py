@@ -55,6 +55,8 @@ def preflight(agent: Any) -> tuple[Finding, ...]:
             findings.append(
                 Finding("step_budget", "Allow a follow-up step after tool execution.")
             )
+        if spec.execution_profile.kind == "plan":
+            minimum += 1  # initial planner turn
         if limits.max_model_turns < minimum:
             findings.append(
                 Finding("turn_budget", "Allow enough turns to produce a final answer.")

@@ -5,7 +5,7 @@
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.14.0
+python -m pip install moduagent==0.14.1
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -551,7 +551,7 @@ JSON으로 저장하고 다시 검증할 때 값이 달라지는 입력은 승�
 
 승인 대상 또는 `side_effect_level="write"` 도구를 호출할 때 남은 모델 호출 예산이
 최소 후속 처리에 부족하면 중단합니다. Standard는 후속 응답 한 번, 별도 최종화가 필요하면
-두 번, Plan은 단계 결과와 최종화에 최소 두 번을 요구합니다. 이후 모델 실패나 추가 호출까지
+두 번, Plan은 미완료 단계당 한 번과 최종화 한 번을 요구합니다. 이후 모델 실패나 추가 호출까지
 예측할 수는 없습니다.
 
 쓰기 도구는 `context.idempotency_key`를 외부 API나 업무 기록에 연결하세요.
@@ -667,7 +667,7 @@ python examples/offline_testing.py > candidate.json
 moduagent compare baseline.json candidate.json
 ```
 
-종료 코드는 차이가 허용 범위에 있으면 0, 종료 상태, 복구 방법, 도구 순서 또는 검증 결과가
+종료 코드는 차이가 허용 범위에 있으면 0, 종료 상태, 복구 방법, 도구 순서, 추적된 성공 여부 또는 검증 결과가
 바뀌거나 호출 수와 총 토큰 중 하나라도 증가하면 1입니다. 잘못된 보고서는 2입니다.
 시간 차이는 참고용입니다. 같은 실패가 반복돼도 차이가 없을 수 있으므로 실행 성공 여부는
 테스트에서 따로 확인하세요. 토큰을 보고하지 않는 모의 응답으로는 실제 요금을 추정할 수 없습니다.

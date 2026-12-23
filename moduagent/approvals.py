@@ -170,6 +170,18 @@ class SQLiteApprovalStore:
             reviewer,
         )
 
+    def _invalidate(self, approval_id: str) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE moduagent_approvals SET status='invalidated' "
+                "WHERE approval_id=? AND status IN ('pending','approved')",
+                (approval_id,),
+            )
+
+    async def invalidate(self, approval_id: str) -> None:
+        """Withdraw a request that has no committed pause. Never undo a claim."""
+        await asyncio.to_thread(self._invalidate, approval_id)
+
     async def consume(self, approval_id: str) -> None:
         await asyncio.to_thread(
             self._transition, approval_id, "approved", "consumed", None

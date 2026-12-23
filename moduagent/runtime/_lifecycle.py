@@ -127,6 +127,28 @@ class RunLifecycle:
             boundary=DurableBoundary.APPROVAL_PENDING,
             timeout=self.services.remaining_seconds(self.context),
         )
+        self.run.new_approval_id = None
+
+    async def withdraw_uncommitted(self) -> None:
+        key = self.run.new_approval_id
+        if key is None or self.context is None:
+            return
+        policy = self.context.result_contract.policy
+        if policy is None or policy.approval is None:
+            return
+        store = policy.approval.store
+        invalidate = getattr(store, "invalidate", None)
+        try:
+            if callable(invalidate):
+                await invalidate(key)
+            else:
+                await store.decide(key, approved=False, reviewer="runtime.rollback")
+        except Exception:
+            # An ambiguous write must not advertise a safe retry.
+            self.run.metadata["_moduagent_resume_safety"] = "manual_required"
+            self.services.checkpoints.invalidate()
+        self.run.policy_state.pop("_moduagent_pending_approval", None)
+        self.run.new_approval_id = None
 
     async def checkpoint_safely(self) -> None:
         if (

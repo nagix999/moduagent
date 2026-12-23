@@ -154,6 +154,7 @@ async def request_approval(
         await policy.store.submit(request)
     except Exception:
         raise ApprovalError("approval_store_failed") from None
+    run.new_approval_id = approval_id
     run.policy_state[_PENDING] = {
         "id": approval_id,
         "binding": binding,
@@ -200,6 +201,8 @@ async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
     ):
         raise ApprovalError("approval_mismatch")
     _verify(context, ticket, request.calls)
+    if request.status == "invalidated":
+        raise TerminalApprovalError("approval_invalidated")
     if request.status not in ("pending", "approved", "rejected", "expired"):
         if request.status == "consumed":
             pending = ToolExecutionContext(

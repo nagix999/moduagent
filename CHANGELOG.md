@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.14.1
+
+- Reserve a lower bound for the remaining Plan steps before requesting
+  approval or starting a write. Include planner overhead in preflight checks.
+- Retain public streaming usage counters. Compare reported tool outcomes,
+  accepting older reports without outcome data.
+- Distinguish checkpoint_resume_blocked from migration failure and withdraw
+  uncommitted approval tickets after failed pause writes.
+
 ## 0.14.0
 
 - Provide scripted model and tool doubles, event order and count assertions,

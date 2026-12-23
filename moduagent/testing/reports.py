@@ -46,6 +46,7 @@ class RunReport:
     duration_seconds: float
     tool_order: tuple[str, ...]
     check_passed: bool | None = None
+    tool_success: tuple[bool, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.version, str) or not self.version.strip():
@@ -64,6 +65,11 @@ class RunReport:
             isinstance(name, str) for name in self.tool_order
         ):
             raise ValueError("invalid tool order")
+        if self.tool_success is not None and (
+            not isinstance(self.tool_success, tuple)
+            or not all(type(item) is bool for item in self.tool_success)
+        ):
+            raise ValueError("invalid tool outcomes")
         for count in (
             self.model_turns,
             self.tool_calls,
@@ -93,6 +99,8 @@ class RunReport:
         required = ("model_turns", "tool_calls", "duration_seconds")
         if any(key not in counters for key in required):
             raise ValueError("missing run counters")
+        trace = result.tool_trace
+        outcomes = tuple(item["success"] for item in trace if "success" in item)
         return cls(
             version,
             result.finish_reason.value,
@@ -103,8 +111,9 @@ class RunReport:
             result.usage.output_tokens,
             result.usage.total_tokens,
             float(counters["duration_seconds"]),
-            tuple(t["tool_name"] for t in result.tool_trace if "tool_name" in t),
+            tuple(t["tool_name"] for t in trace if "tool_name" in t),
             check_passed,
+            outcomes if trace and len(outcomes) == len(trace) else None,
         )
 
     def to_json(self) -> str:
@@ -113,6 +122,10 @@ class RunReport:
     @classmethod
     def from_json(cls, text: str) -> RunReport:
         data = json.loads(text)
+        if isinstance(data, dict):
+            outcomes = data.setdefault("tool_success", None)
+            if isinstance(outcomes, list):
+                data["tool_success"] = tuple(outcomes)
         if not isinstance(data, dict) or set(data) != {f.name for f in fields(cls)}:
             raise ValueError("invalid report fields")
         if not isinstance(data["tool_order"], list):
@@ -127,6 +140,7 @@ class RunReport:
                 "finish_reason",
                 "recovery_action",
                 "tool_order",
+                "tool_success",
                 "check_passed",
             )
             if getattr(self, key) != getattr(baseline, key)
