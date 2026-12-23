@@ -1,7 +1,7 @@
-"""Simple single-file WAF TP/FP analyzer using ModuAgent 0.8.1.
+"""Simple single-file WAF TP/FP analyzer using ModuAgent 0.8.2.
 
 Install:
-    python -m pip install "moduagent==0.8.1"
+    python -m pip install "moduagent==0.8.2"
 
 Required model environment:
     export VLLM_BASE_URL="http://localhost:8000/v1"

@@ -61,6 +61,20 @@ class CheckpointWriter:
             "state": dict(snapshot.state),
         }
         run = context.run
+        if (
+            boundary is DurableBoundary.INTERRUPTED
+            and snapshot.engine_id in {"standard", "plan"}
+            and run.metadata.get("_moduagent_resume_safety") != "manual_required"
+        ):
+            # An accepted answer can be persisted even with zero model turns.
+            # A failed policy or an exhausted generation cannot advance.
+            final = snapshot.state.get("finalization") or {}
+            turns = run.metadata.get("_moduagent_model_turns", 0)
+            if snapshot.state.get("phase") == "failed" or (
+                turns >= context.config.limits.max_model_turns
+                and final.get("response") is None
+            ):
+                run.metadata["_moduagent_resume_safety"] = "not_resumable"
         run.metadata["_moduagent_engine_id"] = snapshot.engine_id
         run.metadata["_moduagent_engine_state_version"] = snapshot.state_version
         run.metadata["_moduagent_engine"] = {

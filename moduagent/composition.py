@@ -575,7 +575,10 @@ def compose_agent(
                 else _qualified_type_name(checkpoint_store)
             ),
             **(
-                {"lease_ttl_seconds": checkpoint_store.lease_ttl_seconds}
+                {
+                    "lease_ttl_seconds": checkpoint_store.lease_ttl_seconds,
+                    "serialize_sessions": checkpoint_store.serialize_sessions,
+                }
                 if isinstance(checkpoint_store, RedisCheckpointStore)
                 else {}
             ),

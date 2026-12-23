@@ -10,6 +10,7 @@ from typing import Any
 
 from moduagent.errors import (
     RunInProgressError,
+    SessionInProgressError,
     RunLeaseLostError,
     RunLeaseUnavailableError,
 )
@@ -17,16 +18,26 @@ from moduagent.persistence._sync import call_maybe_async
 
 # The owner check and the mutation MUST be in the same Redis command.
 _ACQUIRE = """
-if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', ARGV[2]) then return 1 end
-return 0
+if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+if KEYS[2] and redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
+for _, key in ipairs(KEYS) do redis.call('SET', key, ARGV[1], 'EX', ARGV[2]) end
+return 1
 """
 _RENEW = """
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-return redis.call('EXPIRE', KEYS[1], ARGV[2])
+for _, key in ipairs(KEYS) do
+    if redis.call('GET', key) ~= ARGV[1] then return 0 end
+end
+for _, key in ipairs(KEYS) do redis.call('EXPIRE', key, ARGV[2]) end
+return 1
 """
 _RELEASE = """
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-return redis.call('DEL', KEYS[1])
+for _, key in ipairs(KEYS) do
+    if redis.call('GET', key) == ARGV[1] then redis.call('DEL', key) end
+end
+return 1
+"""
+_SESSION_CHECK = """
+if redis.call('GET', KEYS[#KEYS]) ~= ARGV[1] then return -2 end
 """
 _MUTATE = """
 local owner = redis.call('GET', KEYS[1])
@@ -48,15 +59,18 @@ return 1
 """
 
 
-def lease_key(prefix: str, run_id: str) -> str:
+def lease_key(prefix: str, run_id: str, *, scope: str = "run") -> str:
     encoded = json.dumps([prefix, run_id], separators=(",", ":")).encode()
-    return "moduagent:run-lease:" + hashlib.sha256(encoded).hexdigest()
+    return f"moduagent:{scope}-lease:" + hashlib.sha256(encoded).hexdigest()
 
 
 class RedisRunLease:
     """One acquisition, never reused. A failed renewal permanently revokes it."""
 
-    def __init__(self, client: Any, key: str, ttl: int) -> None:
+    def __init__(
+        self, client: Any, key: str, ttl: int, session_key: str | None = None
+    ) -> None:
+        self._sessions = (session_key,) if session_key else ()
         self.client = client
         self.key = key
         self._ttl = ttl
@@ -64,18 +78,21 @@ class RedisRunLease:
         self.lost = asyncio.get_running_loop().create_future()
         self._heartbeat: asyncio.Task[None] | None = None
 
-    async def _control(self, script: str) -> bool:
+    async def _control(self, script: str) -> int:
+        keys = (self.key, *self._sessions)
         result = await call_maybe_async(
-            self.client.eval, script, 1, self.key, self._token, self._ttl
+            self.client.eval, script, len(keys), *keys, self._token, self._ttl
         )
-        return int(result) == 1
+        return int(result)
 
     async def acquire(self, deadline: float) -> None:
         try:
             claimed = await self._control(_ACQUIRE)
         except Exception:
             raise RunLeaseUnavailableError("run lease unavailable") from None
-        if not claimed:
+        if claimed == -1:
+            raise SessionInProgressError("another run owns the session")
+        if claimed != 1:
             raise RunInProgressError("another owner is running")
         self._heartbeat = asyncio.create_task(self._renew_until(deadline))
 
@@ -93,7 +110,7 @@ class RedisRunLease:
             confirmed = await asyncio.wait_for(self._control(_RENEW), self._ttl / 3)
         except Exception:
             confirmed = False
-        if not confirmed:
+        if confirmed != 1:
             self.revoke()
         self.check()
 
@@ -131,10 +148,11 @@ class RedisRunLease:
         try:
             result = await call_maybe_async(
                 self.client.eval,
-                script,
-                len(keys) + 1,
+                _SESSION_CHECK + script if self._sessions else script,
+                len(keys) + 1 + len(self._sessions),
                 self.key,
                 *keys,
+                *self._sessions,
                 self._token,
                 *args,
             )

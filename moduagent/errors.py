@@ -13,6 +13,10 @@ class RunInProgressError(ModuAgentError):
     """Another owner is still processing this run."""
 
 
+class SessionInProgressError(RunInProgressError):
+    """Another run currently owns this conversation."""
+
+
 class RunLeaseUnavailableError(ModuAgentError):
     """The shared owner could not be established before starting work."""
 

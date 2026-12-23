@@ -998,8 +998,14 @@ class RedisCheckpointStore:
         key_prefix: str = "moduagent:checkpoint:",
         ttl_seconds: int | None = None,
         lease_ttl_seconds: int | None = None,
+        serialize_sessions: bool = False,
     ) -> None:
         _validate_ttl(ttl_seconds)
+        if type(serialize_sessions) is not bool:
+            raise TypeError("serialize_sessions must be a bool")
+        if serialize_sessions and lease_ttl_seconds is None:
+            raise ValueError("session protection requires lease_ttl_seconds")
+        self._serialize_sessions = serialize_sessions
         if lease_ttl_seconds is not None:
             if type(lease_ttl_seconds) is not int or lease_ttl_seconds < 1:
                 raise ValueError("lease_ttl_seconds must be a positive integer")
@@ -1018,14 +1024,27 @@ class RedisCheckpointStore:
     def lease_ttl_seconds(self) -> int | None:
         return self._lease_ttl_seconds
 
-    def _for_run(self, run_id: str) -> RedisCheckpointStore:
+    @property
+    def serialize_sessions(self) -> bool:
+        return self._serialize_sessions
+
+    def _for_run(
+        self, run_id: str, session_id: str | None = None
+    ) -> RedisCheckpointStore:
         """Bind a private store view without changing the shared adapter."""
         if self.lease_ttl_seconds is None:
             return self
         _validate_identifier(run_id, "run_id")
+        session_key = None
+        if self.serialize_sessions:
+            _validate_identifier(session_id, "session_id")
+            session_key = lease_key(self._key_prefix, session_id, scope="session")
         bound = copy.copy(self)
         bound._run_lease = RedisRunLease(
-            self._client, lease_key(self._key_prefix, run_id), self.lease_ttl_seconds
+            self._client,
+            lease_key(self._key_prefix, run_id),
+            self.lease_ttl_seconds,
+            session_key,
         )
         return bound
 

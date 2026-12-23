@@ -148,6 +148,8 @@ class AgentRuntime(_RuntimeSupport):
                 context = self._new_context(request, run_id, history=history)
             if lease is not None:
                 context.policy_state["_moduagent_lease_required"] = True
+                if run_store.serialize_sessions:
+                    context.policy_state["_moduagent_session_required"] = True
             context.metadata.update(trusted_identity)
             await self._within(
                 deadline,
@@ -455,6 +457,10 @@ class AgentRuntime(_RuntimeSupport):
             not isinstance(store, RedisCheckpointStore) or store._run_lease is None
         ):
             raise StateMigrationError("checkpoint requires a Redis run lease")
+        if checkpoint.policy_state.get("_moduagent_session_required") and (
+            not isinstance(store, RedisCheckpointStore) or not store.serialize_sessions
+        ):
+            raise StateMigrationError("checkpoint requires session protection")
         if snapshot.engine.engine_id != self.engine.engine_id:
             raise StateMigrationError(
                 "checkpoint engine does not match the configured engine"
