@@ -402,6 +402,9 @@ class AgentRuntime(_RuntimeSupport):
                 context.metadata["_moduagent_resume_safety"] = "not_resumable"
             details = classify_exception(exc)
             if details.category == "result_validation":
+                action = details.summary(exc, resumable=False).get("validation_action")
+                if action == "review":
+                    context.policy_state["_moduagent_manual_review"] = True
                 await lifecycle.withdraw_rejected()
                 context.metadata["_moduagent_resume_safety"] = "not_resumable"
                 context.primary_failure = None
@@ -525,6 +528,7 @@ class AgentRuntime(_RuntimeSupport):
             approval=approval,
             attempted=bool(run.policy_state.get("_moduagent_tool_intent")),
             completed=common.status == "completed",
+            review=run.policy_state.get("_moduagent_manual_review") is True,
         )
         keys = validated_keys(run.policy_state.get("_moduagent_outcome_keys"))
         return RunStatusView(
@@ -604,6 +608,22 @@ class AgentRuntime(_RuntimeSupport):
         if snapshot.engine.engine_id != self.engine.engine_id:
             raise StateMigrationError(
                 "checkpoint engine does not match the configured engine"
+            )
+        # Older Plan workers could persist STEP_RESULT after a failed
+        # revision. No reliable evidence remains that the write was settled.
+        common = snapshot.common_state
+        counts = checkpoint.policy_state.get("_moduagent_tool_counts", {})
+        if (
+            snapshot.engine.engine_id == "plan"
+            and snapshot.engine.state.get("phase") == "step_result"
+            and common.status in {"failed", "cancelled"}
+            and common.resume_safety == "resumable"
+            and checkpoint.policy_state.get("_moduagent_outcome_keys")
+            and isinstance(counts, Mapping)
+            and counts.get("tool_failures")
+        ):
+            snapshot = replace(
+                snapshot, common_state=replace(common, resume_safety="manual_required")
             )
         if not inspect_only and snapshot.common_state.resume_safety not in {
             "resumable",

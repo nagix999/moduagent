@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.17.1
+
+- Preserve a failed Plan revision at interruption and block ambiguous legacy
+  step results. Keep manual review visible when inspecting retained runs.
+- Count over-budget requests and rejections without spending quota. Compare
+  content-free tool totals even when the public trace is unavailable.
+- Probe implicit append_once implementations used by checkpointed agents.
+
 ## 0.17.0
 
 - Add moduagent check-model for offline adapter declarations and opt-in live

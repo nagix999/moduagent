@@ -132,9 +132,13 @@ async def request_approval(
             or run.metadata.get("_moduagent_model_turns", 0) + turns
             > context.config.limits.max_model_turns
         ):
-            await prepare(
-                context, calls, review=False, turns=turns, last_step=last_step
-            )
+            try:
+                await prepare(
+                    context, calls, review=False, turns=turns, last_step=last_step
+                )
+            except ApprovalError:
+                run.count_tools("tool_rejected", len(calls))
+                raise
         return False
     if _PENDING in run.policy_state:
         return False

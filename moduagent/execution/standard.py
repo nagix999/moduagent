@@ -504,6 +504,8 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             }
             counted_calls = sum(call.name not in exempt_tools for call in calls)
             if state.tool_call_count + counted_calls > budget.max_tool_calls:
+                context.run.count_tools("tool_requests", len(calls))
+                context.run.count_tools("tool_rejected", len(calls))
                 for call in calls:
                     rejected = ToolResult.failed(
                         call_id=call.id,
