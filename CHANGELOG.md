@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.21.0
+
+- Publish the compatibility scope, core deprecation window, 0.21 upgrade coverage and rollback procedure in English and Korean. Production write restrictions remain in force.
+- Check reviewed exports, calls, protocol members, enum values and wire versions across Python 3.10 through 3.13. Ship the baseline and tests in the source distribution.
+- Load historical reports alongside approval and Plan recovery tests for eleven pinned releases. Keep the public runtime API and storage formats unchanged.
+
 ## 0.20.2
 
 - Preserve unknown tool totals across approvals and subsequent pauses. Omit unavailable detail counters from run usage and propagate them as null in reports and None in batch totals. Charged tool calls are unchanged.

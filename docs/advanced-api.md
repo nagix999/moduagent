@@ -1,10 +1,10 @@
 # ModuAgent Advanced API
 
-이 문서는 0.4의 확장 계약을 설명합니다. 대부분의 애플리케이션은 [Core API](core-api.md)의 `Agent`와 실행 Profile만 사용하면 됩니다.
+이 문서는 [확장 규약과 호환성](compatibility.ko.md)을 설명합니다. 대부분의 애플리케이션은 [Core API](core-api.md)의 `Agent`와 실행 Profile만 사용하면 됩니다.
 
 ## 실행 경계
 
-0.4의 실행 구조는 세 역할로 나뉩니다.
+실행은 다음 경계를 따릅니다.
 
 ```text
 Agent → RunCoordinator → ExecutionEngine → RuntimeServices
@@ -130,7 +130,7 @@ custom Engine도 모델 호출은 공통 ModelGateway, Tool 호출은 `Execution
 
 ## 의도적으로 포함하지 않은 기능
 
-0.4 코어는 다음 기능을 구현하지 않습니다.
+ModuAgent 코어는 다음 기능을 구현하지 않습니다.
 
 - 범용 DAG/Graph 실행
 - 분산 queue와 scheduler

@@ -25,6 +25,10 @@ jobs:
           cache: pip
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e '.[dev]'
+      - name: Check public API and supported recovery behavior
+        run: >-
+          python -m pytest -q tests/test_public_api.py tests/test_snapshot_v4.py
+          tests/test_recovery_decisions_v0201.py tests/test_reporting_order_v0202.py
       - name: Check module dependencies
         run: python -m pytest -q tests/test_architecture.py
       - name: Check recovery and runtime operation counts
@@ -116,6 +120,10 @@ jobs:
               source_names = archive.getnames()
           required_files = {
               "benchmarks/performance_v042.py",
+              "docs/compatibility.md",
+              "docs/compatibility.ko.md",
+              "tests/public_api.json",
+              "tests/test_public_api.py",
               "docs/delegation.md",
               "docs/migration-0.6.md",
               "examples/01_hello_agent.py",

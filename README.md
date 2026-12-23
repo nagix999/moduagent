@@ -10,7 +10,9 @@ Start with a normal model or Tool-calling loop. Add bounded Context Memory,
 validated Pydantic output, strict Plan-and-Execute, checkpoint recovery,
 Skills, and observability only when your application needs them.
 
-> Current version: **0.20.2** · Status: **Alpha** · Python **3.10+** · **MIT License**
+> Current version: **0.21.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
+
+Read the [0.21 compatibility and upgrade guide](https://github.com/nagix999/moduagent/blob/main/docs/compatibility.md) before moving active runs.
 
 New to ModuAgent? Follow the five short steps below. They use the stable Quick
 API; the explicit component API remains available for advanced composition.
@@ -105,10 +107,10 @@ server; ModuAgent does not host a model itself.
 Install the package:
 
 ```bash
-python -m pip install "moduagent==0.20.2"
+python -m pip install "moduagent==0.21.0"
 ```
 
-If your package index does not contain `0.20.2` yet and you already have a 0.20
+If your package index does not contain `0.21.0` yet and you already have a 0.21
 source checkout, install it from the repository root:
 
 ```bash
@@ -636,7 +638,7 @@ are not stored by the guard.
 
 ## Framework boundary
 
-ModuAgent 0.6 does not include domain Recipes, a Workflow DSL, database
+ModuAgent does not include domain Recipes, a Workflow DSL, database
 abstractions, SQL generation, or report-specific behavior. The framework
 composes and runs the components; the application remains responsible for:
 
@@ -717,7 +719,7 @@ If exact vLLM tokenization is used repeatedly, wrap the counter with
 `CachingTokenCounter`; it stores only a bounded keyed digest and successful
 token count.
 
-For long durable sessions, 0.6 also provides
+For long durable sessions, ModuAgent also provides
 `DurableSummarizingConversationMemoryPolicy`. It reads only the paginated tail
 after a monotonic summary cursor and writes a tenant/Agent/session/policy-bound
 summary v2 snapshot through compare-and-swap. It requires a conversation store
@@ -1016,7 +1018,7 @@ Agent configuration. Resume only when `error_summary["resumable"]` is true.
 `InMemoryCheckpointStore` demonstrates same-process recovery only; it loses
 all checkpoints when the process exits.
 
-ModuAgent 0.6 writes checkpoint envelope v5 and event envelope v2; built-in
+ModuAgent writes checkpoint envelope v5 and event envelope v2. Built-in
 Engine state remains v1. Checkpoint v1-v4 can be read through
 `migrate_checkpoint_payload()`, but 0.5.x cannot read v5. Durable Context Memory
 uses its independent summary schema v2. Read the
@@ -1134,9 +1136,8 @@ the specification.
 - Declare retry or changed-argument repair safety only after reviewing Tool
   side effects.
 - Classify every Production Tool as `none`, `read`, `advisory`, or `write`.
-  The 0.6 Production profile accepts only the first three and freezes the Tool
-  registry after validation; write Tools require a future enforced approval
-  plane and remain fail-closed.
+  `ProductionProfile` freezes the Tool registry after validation and blocks
+  `write` or explicitly mutating Tools even when an approval policy is set.
 - Treat model, Tool, adapter, and composition code loaded in the Python process
   as trusted deployment code. Registry freezing blocks supported post-validation
   replacement APIs; it is not a sandbox against code that mutates objects or

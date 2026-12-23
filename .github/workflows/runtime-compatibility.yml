@@ -5,6 +5,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/runtime-compatibility.yml
+      - moduagent/__init__.py
+      - moduagent/agent.py
+      - moduagent/options.py
+      - tests/test_public_api.py
+      - tests/public_api.json
       - moduagent/models/**
       - moduagent/testing/**
       - moduagent/tools/**
@@ -62,8 +67,9 @@ jobs:
           0.19.0 6e4aaa7f27cd7cc60b0c6f5c669997dd7cba6ecb94db3c5e53336e4808af9a5a
           0.20.0 db82a340472a4d9846f6232a32a13bcd3a3f1cd9b713e4b6517aecfe4d590d39
           0.20.1 27d04d5e176c23c3ffce6d5e62560ccad2a51add1e631f52f78d1ab7159a39c2
+          0.20.2 d39337f1bb5f51652aad5dfca49328f26beb535bc89ffe3d6b4066711d12802e
           WHEELS
-          test "$checked" -eq 10
+          test "$checked" -eq 11
       - name: Check sustained bounded execution and retained state
         run: python -m benchmarks.operations --seconds 120 --concurrency 8 --trace
 
