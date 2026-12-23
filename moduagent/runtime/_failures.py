@@ -15,6 +15,7 @@ from moduagent.decision.planning import (
 from moduagent.delegation.budget import BudgetExceeded
 from moduagent.errors import (
     RunInProgressError,
+    SessionInProgressError,
     RunLeaseLostError,
     RunLeaseUnavailableError,
     CancellationError,
@@ -128,6 +129,12 @@ _EXCEPTION_KINDS = (
         RunLeaseUnavailableError,
         ExceptionDetails(
             "concurrency", "run_lease_unavailable", "runtime", "admission"
+        ),
+    ),
+    (
+        SessionInProgressError,
+        ExceptionDetails(
+            "concurrency", "session_in_progress", "runtime", "admission", retryable=True
         ),
     ),
     (
@@ -453,6 +460,8 @@ def recovery_metadata(run: RunContext, metadata: Mapping[str, Any]) -> dict[str,
     if summary.get("resumable"):
         action = "RESUME"
     elif attempted or summary.get("code") in {"run_in_progress", "run_lease_lost"}:
+        action = "RECONCILE"
+    elif summary.get("code") == "session_in_progress" and run.request.resume_run_id:
         action = "RECONCILE"
     elif safety == "manual_required":
         action = "MANUAL_REVIEW"

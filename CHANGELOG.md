@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.8.2
+
+- Stop suggesting resume for exhausted generations and terminal policies.
+  Keep already accepted answers resumable even after the final model turn.
+- Classify transient failures after idempotent Standard reads as safe for a
+  fresh retry. Preserve conservative handling of unknown and mutating tools.
+- Optionally claim a conversation together with a Redis run lease. Reject
+  competing requests before reading history, calling models or invoking tools.
+
 ## 0.8.1
 
 - Freeze Pydantic defaults and strip ignored fields before publishing or saving

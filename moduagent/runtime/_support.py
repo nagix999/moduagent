@@ -280,7 +280,7 @@ class _RuntimeSupport(ABC):
                 await self._within(deadline, lock.acquire)
                 acquired = True
                 if isinstance(store, RedisCheckpointStore):
-                    store = store._for_run(run_id)
+                    store = store._for_run(run_id, session_id)
                     lease = store._run_lease
                     if lease is not None:
                         await self._within(deadline, lambda: lease.acquire(deadline))

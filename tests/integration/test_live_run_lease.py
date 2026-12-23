@@ -195,5 +195,62 @@ def test_expired_worker_cannot_write_delete_append_or_unlock_successor():
     asyncio.run(scenario())
 
 
+def test_session_lease_rejects_a_different_run_and_fences_stale_history():
+    async def scenario():
+        prefix = "sessions-" + uuid4().hex + ":"
+        async with client() as redis:
+            history = RedisConversationStore(redis, key_prefix=prefix, ttl_seconds=60)
+
+            def worker(model):
+                return Agent.create(
+                    model=model,
+                    instructions="Answer.",
+                    conversation_store=history,
+                    checkpoint_store=RedisCheckpointStore(
+                        redis,
+                        key_prefix=prefix,
+                        ttl_seconds=60,
+                        lease_ttl_seconds=3,
+                        serialize_sessions=True,
+                    ),
+                )
+
+            owner = worker(Model(False)).stream_all("first", session_id="s")
+            first = await anext(owner)
+            key = lease_key(prefix, "s", scope="session")
+            try:
+                other = Model(False)
+                busy = await worker(other).run("second", session_id="s")
+                assert busy.error_summary["code"] == "session_in_progress"
+                assert busy.recovery_action == "RETRY"
+                assert other.calls == 0
+                assert await redis.get(key)
+                assert not await history.load("s")
+                assert not await redis.exists(lease_key(prefix, busy.run_id))
+            finally:
+                await owner.aclose()
+            assert not await redis.exists(key, lease_key(prefix, first.run_id))
+            store = worker(Model(False)).runtime.checkpoint_store
+            bound = store._for_run("third", "s")
+            lease = bound._run_lease
+            await lease.acquire(asyncio.get_running_loop().time() + 10)
+            prior = await history.load("s")
+            try:
+                await redis.set(key, "replacement", ex=3)
+                with pytest.raises(RunLeaseLostError):
+                    await append_with_lease(
+                        history, lease, "s", "batch", (Message.user("stale"),)
+                    )
+                with pytest.raises(RunLeaseLostError):
+                    await bound.delete("third")
+            finally:
+                await lease.close()
+            assert await redis.get(key) == "replacement"
+            assert await history.load("s") == prior
+            await redis.delete(key)
+
+    asyncio.run(scenario())
+
+
 if __name__ == "__main__":
     asyncio.run(worker(sys.argv[1], sys.argv[2] == "first"))

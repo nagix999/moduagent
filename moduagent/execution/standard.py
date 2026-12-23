@@ -456,7 +456,11 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                         Message.system(str(instruction)),
                         persist=False,
                     )
-                if state.model_turn < budget.max_steps:
+                if (
+                    state.model_turn < budget.max_steps
+                    and not context.run.policy_state.get("_moduagent_repeat_read")
+                    and not context.run.policy_state.get("_moduagent_tool_intent")
+                ):
                     context.run.metadata["_moduagent_resume_safety"] = "resumable"
                 await self._checkpoint(
                     context,
@@ -562,6 +566,15 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                     DurableBoundary.AFTER_TOOL_OUTCOME,
                 )
                 raise
+            # Tool transcripts are ephemeral. A clean retry can repeat reads,
+            # whereas a checkpoint cannot recover their original contents.
+            if (
+                not context.run.policy_state.get("_moduagent_tool_intent")
+                and context.run.metadata.get("_moduagent_resume_safety")
+                == "manual_required"
+            ):
+                context.run.metadata["_moduagent_resume_safety"] = "not_resumable"
+                context.run.policy_state["_moduagent_repeat_read"] = True
             safe_views = {
                 view.call_id: view for view in outcome.sanitized_failure_views
             }
@@ -741,7 +754,11 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
         output_schema: Mapping[str, Any] | None,
     ) -> EngineEmission:
         state.phase = StandardExecutionPhase.FINALIZE
-        if context.run.metadata.get("_moduagent_resume_safety") == "not_resumable":
+        if context.run.metadata.get(
+            "_moduagent_resume_safety"
+        ) == "not_resumable" and not context.run.policy_state.get(
+            "_moduagent_repeat_read"
+        ):
             context.run.metadata["_moduagent_resume_safety"] = "resumable"
 
         async def prepare() -> ModelRequest:
