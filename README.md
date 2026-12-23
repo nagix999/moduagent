@@ -10,7 +10,7 @@ Start with a normal model or Tool-calling loop. Add bounded Context Memory,
 validated Pydantic output, strict Plan-and-Execute, checkpoint recovery,
 Skills, and observability only when your application needs them.
 
-> Current version: **0.19.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
+> Current version: **0.20.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
 
 New to ModuAgent? Follow the five short steps below. They use the stable Quick
 API; the explicit component API remains available for advanced composition.
@@ -105,10 +105,10 @@ server; ModuAgent does not host a model itself.
 Install the package:
 
 ```bash
-python -m pip install "moduagent==0.19.0"
+python -m pip install "moduagent==0.20.0"
 ```
 
-If your package index does not contain `0.19.0` yet and you already have a 0.19
+If your package index does not contain `0.20.0` yet and you already have a 0.20
 source checkout, install it from the repository root:
 
 ```bash
@@ -1188,6 +1188,14 @@ was permitted, not what was executed.
 
 No. It is process-local and intended for examples, tests, and development.
 Use Redis or a durable custom store for multi-process or restart-safe systems.
+
+## Verify a complete run
+
+Run `python -m examples.approved_scenario` from the source tree to exercise a
+read, approval, checkpoint reload and one local write. It checks success and a
+lost reply. Use `moduagent.testing.verify_scenario` to test a report against
+expected outcomes even when the baseline failed in exactly the same way.
+See [scenario checks](docs/scenario-verification.md) for live model and Redis coverage.
 
 ## Public API map
 

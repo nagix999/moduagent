@@ -6,7 +6,12 @@ on:
     paths:
       - .github/workflows/runtime-compatibility.yml
       - moduagent/models/**
-      - moduagent/testing/contracts.py
+      - moduagent/testing/**
+      - moduagent/tools/**
+      - moduagent/execution/**
+      - moduagent/runtime/**
+      - moduagent/approvals.py
+      - moduagent/persistence/**
       - moduagent/cli.py
       - tests/integration/test_live_models.py
       - tests/integration/upgrade_probe.py
@@ -18,7 +23,7 @@ permissions:
 jobs:
   upgrade:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,15 +34,15 @@ jobs:
       - run: python -m pip install .
       - name: Resume reviews prepared by published releases
         run: |
-          for version in 0.14.0 0.14.1 0.15.0 0.16.0; do
+          for version in 0.14.0 0.14.1 0.15.0 0.16.0 0.17.0 0.17.1 0.18.0 0.19.0; do
             prior=$(mktemp -d)
             data=$(mktemp -d)
             python -m pip install --no-deps --only-binary=:all: --target "$prior" "moduagent==$version"
             PYTHONPATH="$prior" python -B tests/integration/upgrade_probe.py prepare "$data"
             python -B tests/integration/upgrade_probe.py resume "$data"
           done
-      - name: Measure an offline bounded batch
-        run: python -m benchmarks.operations --count 1000 --concurrency 8
+      - name: Check sustained bounded execution and retained state
+        run: python -m benchmarks.operations --seconds 120 --concurrency 8 --trace
 
   servers:
     runs-on: ubuntu-latest
@@ -57,10 +62,11 @@ jobs:
       - name: Start an isolated CPU server and test native and CLI clients
         env:
           PROVIDER: ${{ matrix.provider }}
+          MODUAGENT_RUN_LIVE_SCENARIOS: "1"
           VLLM_BASE_URL: http://127.0.0.1:8000/v1
-          VLLM_MODEL: HuggingFaceTB/SmolLM2-135M-Instruct
+          VLLM_MODEL: Qwen/Qwen2.5-1.5B-Instruct
           OLLAMA_BASE_URL: http://127.0.0.1:11434
-          OLLAMA_MODEL: smollm2:135m
+          OLLAMA_MODEL: qwen2.5:1.5b
         run: |
           set -euo pipefail
           trap 'docker logs --tail 100 model || true; docker rm -f model || true' EXIT
@@ -70,7 +76,8 @@ jobs:
               -e VLLM_CPU_KVCACHE_SPACE=1 -e VLLM_CPU_OMP_THREADS_BIND=auto \
               -e HF_HUB_DISABLE_XET=1 -e VLLM_NO_USAGE_STATS=1 \
               vllm/vllm-openai-cpu:v0.19.0-x86_64 "$VLLM_MODEL" \
-              --max-model-len 512 --dtype float32 --max-num-seqs 2 --enforce-eager
+              --max-model-len 2048 --dtype float32 --max-num-seqs 2 --enforce-eager \
+              --enable-auto-tool-choice --tool-call-parser hermes
           else
             ready="$OLLAMA_BASE_URL/api/version"
             docker run -d --name model -p 127.0.0.1:11434:11434 \
@@ -86,4 +93,4 @@ jobs:
             docker exec model ollama pull "$OLLAMA_MODEL"
           fi
           python -m pytest -q -rs tests/integration/test_live_models.py -k "$PROVIDER"
-          moduagent check-model "$PROVIDER" --live --streaming --structured-output
+          moduagent check-model "$PROVIDER" --live --streaming --structured-output --tool-calling

@@ -1,11 +1,11 @@
 # ModuAgent Core API
 
-이 문서는 0.19에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
+이 문서는 0.20에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
 
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.19.0
+python -m pip install moduagent==0.20.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -746,8 +746,29 @@ moduagent compare baseline.json candidate.json
 종료 코드는 차이가 허용 범위에 있으면 0, 종료 상태, 복구 방법, 도구 순서, 추적된 성공 여부 또는 검증 결과가
 바뀌거나 호출 수와 총 토큰 중 하나라도 증가하면 1입니다. 잘못된 보고서는 2입니다.
 공개 스트림과 추적을 끈 실행도 요청, 시도, 성공, 실패, 거절 건수를 비교합니다.
-이전 보고서에 없는 건수는 미확인으로 읽습니다. 시간 차이는 참고용입니다. 같은 실패가 반복돼도 차이가 없을 수 있으므로 실행 성공 여부는
-테스트에서 따로 확인하세요. 토큰을 보고하지 않는 모의 응답으로는 실제 요금을 추정할 수 없습니다.
+이전 보고서에 없는 건수는 미확인으로 읽습니다. 시간 차이는 참고용입니다. 토큰을 보고하지 않는 모의 응답으로는 실제 요금을 추정할 수 없습니다.
+
+### 기대한 결과 검사
+
+두 버전이 똑같이 실패하면 비교만으로는 실패를 발견할 수 없습니다.
+아래처럼 애플리케이션에서 결과를 검증한 뒤 실행 조건과 함께 확인하세요.
+
+```python
+from moduagent.testing import RunReport, verify_scenario
+
+report = RunReport.from_result(result, check_passed=order_matches(result.output))
+verify_scenario(
+    report, tool_invocations=1, tool_failures=0, tool_rejected=0,
+    max_model_turns=4, require_check=True,
+).assert_passed()
+```
+
+기본 기대값은 정상 완료와 복구 조치 없음입니다. 실패 후 외부 확인이 필요한 시나리오는
+`finish_reason="error", recovery_action="RECONCILE"`을 지정하세요.
+`tool_order=("lookup", "save")`는 추적된 요청 순서를 비교합니다. 병렬 작업이 끝난 순서와는 다릅니다.
+요청 건수가 없거나 추적이 잘리면 순서 검사는 실패합니다. `tool_invocations`에는 내부 재시도도 포함됩니다.
+`require_check=True`이면 애플리케이션의 검사 결과가 없거나 거짓일 때 실패합니다.
+[예제](../examples/approved_scenario.py)와 [검증 범위](scenario-verification.md)를 참고하세요.
 
 ## 실행을 재개하기 전 상태 조회
 

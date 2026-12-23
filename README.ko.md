@@ -11,7 +11,7 @@ ModuAgent는 자체 모델 엔드포인트와 Python 함수를 바탕으로 AI �
 계획-실행(Plan-and-Execute), 체크포인트 복구, 스킬, 관측성 기능을 추가할 수
 있습니다.
 
-> 현재 버전: **0.19.0** · 상태: **Alpha** · Python **3.10+** · **MIT License**
+> 현재 버전 **0.20.0** / **Alpha** / Python **3.10+** / **MIT License**
 
 ModuAgent를 처음 사용한다면 아래의 짧은 다섯 단계를 따라갑니다. 이 단계는
 안정된 Quick API를 사용하며, 고급 조합에는 명시적인 구성 요소 API를 그대로
@@ -106,10 +106,10 @@ ModuAgent에는 Python 3.10 이상이 필요합니다. 접근 가능한 모델 �
 패키지를 설치합니다.
 
 ```bash
-python -m pip install "moduagent==0.19.0"
+python -m pip install "moduagent==0.20.0"
 ```
 
-패키지 인덱스에 아직 `0.19.0`가 없고 이미 0.19 소스를 체크아웃했다면 저장소
+패키지 인덱스에 아직 `0.20.0`이 없고 이미 0.20 소스를 체크아웃했다면 저장소
 루트에서 설치합니다.
 
 ```bash
@@ -1174,6 +1174,13 @@ ModuAgent에서는 도구 선택과 최종 구조화 출력이 서로 다른 모
 아닙니다. 프로세스 로컬 저장소이며 예제, 테스트, 개발을 위한 용도입니다.
 다중 프로세스 환경이나 재시작 후에도 데이터를 유지해야 하는 시스템에서는
 Redis 또는 영속 사용자 정의 저장소를 사용합니다.
+
+## 실행 전체 검증
+
+소스에서 `python -m examples.approved_scenario`를 실행하면 재고 조회, 쓰기 승인,
+체크포인트 복원, 예약과 결과 반환을 확인할 수 있습니다. 응답이 유실된 경우도 시험합니다.
+`moduagent.testing.verify_scenario`로 기존 버전과 동일한 실패도 검출하세요.
+[검증 범위와 실행 방법](docs/scenario-verification.md)을 참고하세요.
 
 ## 공개 API 안내
 

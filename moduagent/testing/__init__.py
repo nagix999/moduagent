@@ -10,6 +10,7 @@ from moduagent.testing.contracts import (
 )
 from moduagent.testing.doubles import EventRecorder, ScriptedModel, ScriptedTool
 from moduagent.testing.reports import Comparison, RunReport
+from moduagent.testing.scenarios import verify_scenario
 
 __all__ = [
     "Comparison",
@@ -22,6 +23,7 @@ __all__ = [
     "preflight",
     "verify_engine",
     "verify_model",
+    "verify_scenario",
     "verify_store",
     "verify_tool",
 ]
