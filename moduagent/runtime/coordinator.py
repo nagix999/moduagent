@@ -358,6 +358,7 @@ class AgentRuntime(_RuntimeSupport):
         except (GeneratorExit, asyncio.CancelledError) as exc:
             if terminal_sent:
                 raise
+            await asyncio.shield(lifecycle.withdraw_uncommitted())
             mark_terminal(context, FinishReason.CANCELLED)
             normalize_skill_resource_messages(context)
             if isinstance(exc, GeneratorExit):
@@ -366,6 +367,7 @@ class AgentRuntime(_RuntimeSupport):
                 await lifecycle.save_interrupted()
             raise
         except Exception as cause:
+            await lifecycle.withdraw_uncommitted()
             exc = context.policy_failure or cause
             if lease is not None and lease.lost.done():
                 exc = RunLeaseLostError("run lease lost")

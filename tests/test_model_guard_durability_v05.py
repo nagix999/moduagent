@@ -166,7 +166,7 @@ def test_provider_attempt_reservation_survives_hard_crash_and_resume() -> None:
 
         assert rejected.finish_reason.value == "error"
         assert rejected.metadata["error_summary"]["code"] == (
-            "checkpoint_migration_failed"
+            "checkpoint_resume_blocked"
         )
         assert rejected.metadata["error_summary"]["resumable"] is False
         assert model.calls == 1
@@ -354,7 +354,7 @@ def test_no_progress_guard_terminal_is_not_resumable() -> None:
 
         assert rejected.finish_reason.value == "error"
         assert rejected.metadata["error_summary"]["code"] == (
-            "checkpoint_migration_failed"
+            "checkpoint_resume_blocked"
         )
         assert model.calls == calls_before_resume
 

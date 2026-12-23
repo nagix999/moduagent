@@ -348,6 +348,7 @@ class RunContext:
     budget_ledger: Any | None = field(default=None, repr=False, compare=False)
     budget_lease: Any | None = field(default=None, repr=False, compare=False)
 
+    new_approval_id: str | None = field(default=None, init=False, repr=False)
     restored_context: str | None = field(default=None, init=False, repr=False)
 
     # Hook failures are ephemeral, including when a planner catches an error.

@@ -18,6 +18,7 @@ from moduagent.decision.planning import (
     ExecutionState,
     PlanAndExecutePolicy,
     PlanStep,
+    PlanStepStatus,
     _STEP_VALIDATION_CODES,
     _STEP_VALIDATION_LOCATIONS,
 )
@@ -710,7 +711,12 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
             )
             return
 
-        if await request_approval(context, calls, services, turns=2):
+        # Each outstanding mandatory step needs a result, plus finalization.
+        remaining = sum(
+            item.status not in (PlanStepStatus.COMPLETED, PlanStepStatus.SKIPPED)
+            for item in state.plan_progress.plan.steps
+        )
+        if await request_approval(context, calls, services, turns=1 + remaining):
             yield paused(context)
             return
         context.run.tool_call_count += counted_calls

@@ -1017,8 +1017,8 @@ def test_restore_rejects_checkpoint_resource_reads_above_current_limit() -> None
         )
 
         assert resumed.finish_reason is FinishReason.ERROR
-        assert resumed.error == "checkpoint state migration failed"
-        assert resumed.metadata["error_summary"]["category"] == "state_migration"
+        assert resumed.error == "checkpoint is not safely resumable"
+        assert resumed.metadata["error_summary"]["category"] == "recovery"
 
     asyncio.run(scenario())
 

@@ -833,8 +833,9 @@ def test_unsafe_resume_rejection_is_not_reported_as_resumable() -> None:
         ]
         result = events[-1].data["result"]
 
-        assert result.error == "checkpoint state migration failed"
-        assert result.metadata["error_summary"]["category"] == "state_migration"
+        assert result.error == "checkpoint is not safely resumable"
+        assert result.error_summary["category"] == "recovery"
+        assert result.error_summary["code"] == "checkpoint_resume_blocked"
         assert result.metadata["error_summary"]["resumable"] is False
 
     asyncio.run(scenario())
@@ -1171,7 +1172,7 @@ def test_custom_terminal_output_without_durable_codec_fails_closed() -> None:
             session_id="custom-output-session",
         )
 
-        assert resumed.error == "checkpoint state migration failed"
+        assert resumed.error == "checkpoint is not safely resumable"
         assert resumed.metadata["error_summary"]["resumable"] is False
         assert len(model.requests) == 1
 
