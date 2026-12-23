@@ -191,6 +191,11 @@ from moduagent.observability import (
     NoopDiagnosticSink,
     NoopEventSink,
 )
+from moduagent.output.validation import (
+    ResultValidationContext,
+    ResultValidator,
+    ToolCalledExactlyOnce,
+)
 from moduagent.output import (
     OutputCodec,
     PydanticOutputCodec,
@@ -306,7 +311,7 @@ from moduagent.tools import (
     tool,
 )
 
-__version__ = "0.6.3"
+__version__ = "0.7.0"
 
 __all__ = [
     "__version__",
@@ -506,6 +511,8 @@ __all__ = [
     "RunCheckpoint",
     "RunContext",
     "RunCoordinator",
+    "ResultValidationContext",
+    "ResultValidator",
     "RunLimits",
     "RunPhase",
     "RunRequest",
@@ -564,6 +571,7 @@ __all__ = [
     "ToolAuthorizer",
     "ToolBatchOutcome",
     "ToolCall",
+    "ToolCalledExactlyOnce",
     "ToolError",
     "ToolErrorType",
     "ToolFailure",

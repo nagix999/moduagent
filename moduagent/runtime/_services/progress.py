@@ -161,7 +161,13 @@ class RunProgress:
     ) -> ModelGuardSnapshot:
         guard = self._require_model_guard()
         try:
-            return guard.abandon_model_attempt()
+            snapshot = guard.abandon_model_attempt()
+            # The reservation is durable. Replaying this failed request needs
+            # another turn, unlike restoring an already accepted answer.
+            safety = context.run.metadata.get("_moduagent_resume_safety")
+            if snapshot.remaining_model_turns == 0 and safety != "manual_required":
+                context.run.metadata["_moduagent_resume_safety"] = "not_resumable"
+            return snapshot
         finally:
             self._sync_model_guard_state(context)
 

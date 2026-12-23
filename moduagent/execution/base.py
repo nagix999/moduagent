@@ -14,6 +14,7 @@ from moduagent.models import (
     ModelRequest,
     ModelResponse,
 )
+from moduagent.output.validation import ResultContract
 from moduagent.runtime.context import RunContext
 from moduagent.runtime.events import AgentEvent, EventType, EventVisibility
 from moduagent.tools import ToolResult, ToolSchema
@@ -133,6 +134,7 @@ class EngineContext:
     model_capabilities: ModelCapabilities = field(default_factory=ModelCapabilities)
     # Direct EngineContext users historically decode from text alone.
     output_replay_fields: tuple[str, ...] | None = ()
+    result_contract: ResultContract = ResultContract()
 
     def __post_init__(self) -> None:
         if not isinstance(self.run, RunContext):

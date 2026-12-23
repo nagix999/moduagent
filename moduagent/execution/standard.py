@@ -347,6 +347,12 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             state.phase = StandardExecutionPhase.ACT
             state.model_turn += 1
             context.run.step = state.model_turn
+            if state.model_turn == budget.max_steps:
+                # A failed final ACT cannot make progress on replay. A
+                # completed answer or transition to FINALIZE can still resume.
+                safety = context.run.metadata.get("_moduagent_resume_safety")
+                if safety != "manual_required":
+                    context.run.metadata["_moduagent_resume_safety"] = "not_resumable"
             request = ModelRequest(
                 messages=tuple(context.run.messages),
                 tools=tools,
@@ -409,6 +415,9 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                     yield await self._finalize(context, state, services, output_schema)
                     return
                 if decision.final_output is not None:
+                    await context.result_contract.validate(
+                        context.run, decision.final_output
+                    )
                     # A policy-owned result need not be reproducible from model text.
                     state.phase = StandardExecutionPhase.DONE
                     context.run.metadata["_moduagent_resume_safety"] = "manual_required"
@@ -445,7 +454,8 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                         Message.system(str(instruction)),
                         persist=False,
                     )
-                context.run.metadata["_moduagent_resume_safety"] = "resumable"
+                if state.model_turn < budget.max_steps:
+                    context.run.metadata["_moduagent_resume_safety"] = "resumable"
                 await self._checkpoint(
                     context,
                     state,
@@ -617,6 +627,7 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
         # the draft ephemeral, even when interruption cleanup saves the input.
         response = turn.response
         output = services.decode_output(context, response)
+        await context.result_contract.validate(context.run, output)
         content = response.message.content
         has_calls = bool(response.tool_calls or response.message.tool_calls)
         if message is not None and not has_calls:
@@ -725,6 +736,8 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
         output_schema: Mapping[str, Any] | None,
     ) -> EngineEmission:
         state.phase = StandardExecutionPhase.FINALIZE
+        if context.run.metadata.get("_moduagent_resume_safety") == "not_resumable":
+            context.run.metadata["_moduagent_resume_safety"] = "resumable"
 
         async def prepare() -> ModelRequest:
             request = ModelRequest(

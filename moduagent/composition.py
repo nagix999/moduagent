@@ -44,6 +44,11 @@ from moduagent.observability import (
     NoopEventSink,
 )
 from moduagent.output import OutputCodec, TextOutputCodec
+from moduagent.output.validation import (
+    ResultContract,
+    ResultValidator,
+    ToolCalledExactlyOnce,
+)
 from moduagent.persistence import (
     CheckpointStore,
     ConversationStore,
@@ -380,6 +385,8 @@ def compose_agent(
     execution_profile: ExecutionProfile | None = None,
     execution_engine: ExecutionEngine[Any] | None = None,
     output_codec: OutputCodec | None = None,
+    requirements: Iterable[ToolCalledExactlyOnce] = (),
+    validators: Iterable[ResultValidator] = (),
     event_sink: EventSink | None = None,
     diagnostic_sink: DiagnosticSink | None = None,
     diagnostic_timeout_seconds: float = 0.25,
@@ -444,6 +451,23 @@ def compose_agent(
         else FullConversationMemoryPolicy()
     )
     resolved_output = TextOutputCodec() if output_codec is None else output_codec
+    codec_config = getattr(resolved_output, "configuration", None)
+    codec_details: dict[str, Any] = {}
+    contract = ResultContract(tuple(requirements), tuple(validators))
+    if contract.enabled:
+        if resolved_profile.kind == "custom":
+            raise ConfigurationError("result checks require Standard or Plan execution")
+        for rule in contract.requirements:
+            if rule.name not in tool_registry:
+                raise ConfigurationError(f"unknown required tool: {rule.name}")
+        codec_details["result_contract"] = contract.descriptor()
+    if codec_config is not None:
+        if not isinstance(codec_config, Mapping):
+            raise ConfigurationError("output codec configuration must be a mapping")
+        _validate_declarative_mapping(codec_config, "output codec configuration")
+        codec_details["configuration_fingerprint"] = engine_configuration_fingerprint(
+            codec_config
+        )
     resolved_conversation_store = (
         InMemoryConversationStore()
         if conversation_store is None
@@ -523,6 +547,7 @@ def compose_agent(
         tools=tool_specs,
         output_contract={
             "codec": _qualified_type_name(resolved_output),
+            **codec_details,
             "structured": output_schema is not None,
             "schema_fingerprint": (
                 fingerprint(_plain(output_schema))
@@ -595,6 +620,7 @@ def compose_agent(
         tool_executor=tool_executor,
         conversation_store=resolved_conversation_store,
         output_codec=resolved_output,
+        result_contract=contract,
         event_sink=resolved_event_sink,
         diagnostic_reporter=diagnostic_reporter,
         checkpoint_store=checkpoint_store,

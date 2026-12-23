@@ -231,11 +231,25 @@ class ToolService:
             and getattr(capabilities, "parallel_tool_calling", True)
         )
         self._validate_skill_resource_batch(context, calls)
+        context.result_contract.before_batch(context.run, (call.name for call in calls))
         await reserve_execution_group_budget(
             context,
             operation="tool",
             count=len(calls),
         )
+        # Keep this cumulative even without a checkpoint store or a public trace.
+        # Unknown and custom executors default to potentially effectful.
+        registry = (
+            self.executor.registry if isinstance(self.executor, ToolExecutor) else None
+        )
+        for call in calls:
+            tool = registry.get(call.name) if registry is not None else None
+            if (
+                getattr(tool, "side_effect_level", None) not in ("none", "read")
+                or getattr(tool, "idempotent", False) is not True
+            ):
+                context.run.policy_state["_moduagent_tool_intent"] = True
+                break
         await self.persistence.before_tools(context)
         for call in calls:
             await self.events.defer_event(
@@ -288,6 +302,7 @@ class ToolService:
             await self._queue_tool_execution_failure(context, calls)
             raise error
         outcome = self._apply_skill_resource_limits(context, outcome)
+        context.result_contract.after_batch(context.run, outcome)
         safe_views = {view.call_id: view for view in outcome.sanitized_failure_views}
         internal_failures = {failure.call_id: failure for failure in outcome.failures}
         for call, result in zip(outcome.calls, outcome.results):

@@ -4,7 +4,7 @@
 
 ## Deadline과 예산
 
-한 run의 `RunLimits.timeout_seconds`는 모델, Memory 요약, Tool, 대화·checkpoint 저장을 포함한 전체 deadline입니다.
+한 run의 `RunLimits.timeout_seconds`는 같은 세션에서의 대기, 모델, Memory 요약, Tool, 대화·checkpoint 저장을 포함한 전체 deadline입니다.
 
 ```python
 from moduagent import AgentConfig, RetryConfig, RunLimits
@@ -139,6 +139,31 @@ adapter도 0.4.2부터 공용 bounded worker에서 실행되어 event loop를 �
 `ToolSafetyProfile`은 자동 복구 허용 범위이지 transaction 또는 exactly-once 선언이 아닙니다.
 
 Tool 호출 직전 checkpoint는 `resume_safety=manual_required`로 저장됩니다. Tool outcome과 Engine commit이 안전한 durable boundary에 도달해야 다시 `resumable`이 됩니다. terminal `error_summary.retryable`은 요청을 새로 시도할 수 있는지, `resumable`은 저장된 동일 run을 replay 위험 없이 이어갈 수 있는지를 각각 뜻합니다.
+
+실패하면 `AgentResult.recovery_action` 또는 `AgentRunError.recovery_action`에 따라 처리하세요.
+성공한 결과에서는 이 값이 `None`입니다.
+
+| 값 | 권장 처리 |
+| --- | --- |
+| `RESUME` | 같은 run ID와 session ID로 저장된 실행을 이어갑니다. |
+| `RETRY` | 일시 오류가 해소되면 새 요청을 시작할 수 있습니다. |
+| `RECONCILE` | 진행 중인 실행이나 외부 변경 여부를 먼저 확인합니다. |
+| `MANUAL_REVIEW` | 저장 상태와 실패 원인을 직접 점검합니다. |
+| `STOP` | 자동 재시도를 중단합니다. |
+
+도구가 `side_effect_level="read"` 또는 `"none"`이고 `idempotent=True`인 경우만
+새 요청의 재시도 가능성을 유지합니다. 그 밖의 호출 시도는 공개 trace를 꺼도
+보수적으로 처리합니다. 도구 내부의 재시도 설정과 전체 요청의 재시도 판단은 별개입니다.
+
+같은 이벤트 루프에서 하나의 `InMemoryCheckpointStore`를 공유하면 실행권을
+이미 확보한 run의 중복 실행은 `run_in_progress`로 거절됩니다. 거절된 시도는
+자체 진단 ID를 사용하므로 진행 상황 조회에는 원래 run ID를 보관하세요.
+여러 프로세스나 Redis 사이의 중복 실행 방지는 애플리케이션에서 처리해야 합니다.
+외부 쓰기에는 업무별 중복 방지 키를 사용하세요.
+
+커스텀 출력 codec은 판단 기준을 JSON 형태의 `configuration` 매핑으로 선언하세요.
+민감한 키를 가린 뒤 계산한 지문만 검사하므로 자격 증명은 판단 기준에 넣지 마세요.
+구성이 바뀌면 Agent를 다시 생성해야 하며, 지문이 다른 체크포인트는 재개할 수 없습니다.
 
 ## 대화와 Memory
 

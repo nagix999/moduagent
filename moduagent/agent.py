@@ -31,6 +31,7 @@ from moduagent.memory import ConversationMemoryPolicy
 from moduagent.models import ModelClient
 from moduagent.observability import DiagnosticSink, EventSink
 from moduagent.output import OutputCodec, PydanticOutputCodec
+from moduagent.output.validation import ResultValidator, ToolCalledExactlyOnce
 from moduagent.persistence import (
     CheckpointStore,
     ConversationStore,
@@ -58,6 +59,8 @@ class Agent:
         instructions: str,
         name: str = "agent",
         tools: Iterable[Tool] = (),
+        requirements: Iterable[ToolCalledExactlyOnce] = (),
+        validators: Iterable[ResultValidator] = (),
         execution: str | ExecutionProfile = "standard",
         execution_registry: ExecutionRegistry | None = None,
         output: type[BaseModel] | OutputCodec | None = None,
@@ -133,6 +136,8 @@ class Agent:
             execution_profile=execution_profile,
             execution_engine=execution_engine,
             output_codec=output_codec,
+            requirements=requirements,
+            validators=validators,
             conversation_store=conversation_store,
             checkpoint_store=checkpoint_store,
             event_sink=event_sink,
@@ -155,6 +160,8 @@ class Agent:
         config: AgentConfig,
         model: ModelClient,
         tools: Iterable[Tool] = (),
+        requirements: Iterable[ToolCalledExactlyOnce] = (),
+        validators: Iterable[ResultValidator] = (),
         conversation_store: ConversationStore | None = None,
         decision_policy: DecisionPolicy | None = None,
         execution_profile: ExecutionProfile | None = None,
@@ -242,6 +249,8 @@ class Agent:
             execution_profile=execution_profile,
             execution_engine=execution_engine,
             output_codec=output_codec,
+            requirements=requirements,
+            validators=validators,
             event_sink=event_sink,
             diagnostic_sink=diagnostic_sink,
             diagnostic_timeout_seconds=diagnostic_timeout_seconds,
@@ -691,6 +700,10 @@ class Agent:
             and issubclass(model_type, BaseModel)
         ):
             try:
+                if self.runtime.result_contract.enabled:
+                    if snapshot.agent_fingerprint != self.spec.agent_fingerprint:
+                        raise ValueError("result contract changed")
+                    self.runtime.result_contract.verify_replay(checkpoint.policy_state)
                 output = (
                     model_type.model_validate(markers.response)
                     if isinstance(markers.response, Mapping)

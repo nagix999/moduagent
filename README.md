@@ -10,7 +10,7 @@ Start with a normal model or Tool-calling loop. Add bounded Context Memory,
 validated Pydantic output, strict Plan-and-Execute, checkpoint recovery,
 Skills, and observability only when your application needs them.
 
-> Current version: **0.6.3** · Status: **Alpha** · Python **3.10+** · **MIT License**
+> Current version: **0.7.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
 
 New to ModuAgent? Follow the five short steps below. They use the stable Quick
 API; the explicit component API remains available for advanced composition.
@@ -47,6 +47,8 @@ Agent ──► Execution profile ──► Model
 - Tools are typed Python functions the model may call.
 - An execution profile controls how work proceeds.
 - An output codec returns text or a validated Pydantic object.
+- Optional `ToolCalledExactlyOnce` and `ResultValidator` checks gate publication
+  on tool success and business evidence. See the [WAF example](examples/triage_waf_logs.py).
 - A conversation store saves history; a memory policy selects the model view.
 - A checkpoint store saves interrupted runs for safe recovery.
 - An `AgentDefinition` pins deployable semantics while `RuntimeBindings` holds
@@ -78,10 +80,10 @@ server; ModuAgent does not host a model itself.
 Install the package:
 
 ```bash
-python -m pip install "moduagent==0.6.3"
+python -m pip install "moduagent==0.7.0"
 ```
 
-If your package index does not contain `0.6.3` yet and you already have a 0.6
+If your package index does not contain `0.7.0` yet and you already have a 0.7
 source checkout, install it from the repository root:
 
 ```bash

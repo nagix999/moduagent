@@ -3,16 +3,16 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
-from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any, TypeVar
 
 from moduagent.config import AgentConfig
 from moduagent.decision import DecisionPolicy, PlanAndExecutePolicy
 from moduagent.decision.planning import ExecutionState
-from moduagent.errors import PersistenceError
+from moduagent.errors import PersistenceError, RunInProgressError
 from moduagent.execution.base import ExecutionEngine
 from moduagent.execution.planning import PlanExecutionEngine
 from moduagent.execution.standard import StandardExecutionEngine
@@ -21,10 +21,13 @@ from moduagent.messages import FinishReason, Message, MessageRole
 from moduagent.models import ModelClient
 from moduagent.observability import DiagnosticReporter, EventSink, mask_sensitive
 from moduagent.output import OutputCodec
+from moduagent.output.validation import ResultContract
 from moduagent.persistence import (
     CheckpointStore,
     ConversationStore,
+    InMemoryCheckpointStore,
 )
+from moduagent.runtime._delegation import run_deadlines
 from moduagent.runtime._event_dispatcher import EventDispatcher
 from moduagent.runtime._services.memory import MemoryService
 from moduagent.runtime.context import AgentResult, RunContext, RunRequest
@@ -46,10 +49,6 @@ from moduagent.tools import (
 
 
 T = TypeVar("T")
-_SESSION_QUEUE_WAIT_SECONDS: ContextVar[float] = ContextVar(
-    "moduagent_session_queue_wait_seconds",
-    default=0.0,
-)
 _RUN_ID_METADATA_KEY = "moduagent.run_id"
 _PUBLIC_FINAL_METADATA_KEY = "moduagent.public_final"
 _PERSISTENCE_BATCH_METADATA_KEY = "_moduagent_persistence_batch"
@@ -71,6 +70,7 @@ class _RuntimeSupport(ABC):
         tool_executor: ToolExecutor,
         conversation_store: ConversationStore,
         output_codec: OutputCodec,
+        result_contract: ResultContract = ResultContract(),
         event_sink: EventSink,
         diagnostic_reporter: DiagnosticReporter | None = None,
         checkpoint_store: CheckpointStore | None = None,
@@ -85,6 +85,7 @@ class _RuntimeSupport(ABC):
         self.tool_executor = tool_executor
         self.conversation_store = conversation_store
         self.output_codec = output_codec
+        self._result_contract = result_contract
         self.event_sink = event_sink
         self.diagnostic_reporter = diagnostic_reporter
         self.checkpoint_store = checkpoint_store
@@ -133,9 +134,19 @@ class _RuntimeSupport(ABC):
         spec.setdefault("retain_terminal_checkpoint", engine.retain_terminal_checkpoint)
         self.resolved_spec = spec
 
+    @property
+    def result_contract(self) -> ResultContract:
+        return self._result_contract
+
     @abstractmethod
     def _run(
-        self, request: RunRequest, *, stream_model: bool
+        self,
+        request: RunRequest,
+        *,
+        stream_model: bool,
+        run_id: str,
+        admission_error: Exception | None,
+        run_started_at: float,
     ) -> AsyncGenerator[AgentEvent, None]: ...
 
     async def execute(self, request: RunRequest) -> AgentResult:
@@ -219,7 +230,14 @@ class _RuntimeSupport(ABC):
         public_metadata = {
             key: value
             for key, value in result.metadata.items()
-            if key in {"agent", "plan_usage", "skill_usage", "error_summary"}
+            if key
+            in {
+                "agent",
+                "plan_usage",
+                "skill_usage",
+                "error_summary",
+                "recovery_action",
+            }
         }
         projected = replace(
             result,
@@ -238,24 +256,47 @@ class _RuntimeSupport(ABC):
         self._session_lock_users[session_id] = (
             self._session_lock_users.get(session_id, 0) + 1
         )
+        acquired = False
+        claimed = False
+        store = self.checkpoint_store
+        run_id = request.resume_run_id or request.assigned_run_id or uuid.uuid4().hex
+        error = None
         try:
-            async with lock:
-                queue_wait_seconds = max(0.0, loop.time() - accepted_at)
-                _SESSION_QUEUE_WAIT_SECONDS.set(queue_wait_seconds)
-                iterator = self._run(request, stream_model=stream_model)
-                try:
-                    async for event in iterator:
-                        yield event
-                finally:
-                    try:
-                        await iterator.aclose()
-                    finally:
-                        # Async-generator finalization may execute in a copied
-                        # Context, where resetting a token from the creator
-                        # Context raises ValueError. Clearing the run-local
-                        # value is safe in either context.
-                        _SESSION_QUEUE_WAIT_SECONDS.set(0.0)
+            try:
+                deadline, _ = run_deadlines(
+                    request,
+                    started_at=accepted_at,
+                    timeout=self.config.limits.timeout_seconds,
+                )
+                await self._within(deadline, lock.acquire)
+                acquired = True
+            except asyncio.TimeoutError as exc:
+                error = exc
+            if acquired and isinstance(store, InMemoryCheckpointStore):
+                if run_id in store._active_runs:
+                    error = RunInProgressError("another owner is running")
+                else:
+                    store._active_runs.add(run_id)
+                    claimed = True
+
+            iterator = self._run(
+                request,
+                stream_model=stream_model,
+                # Failed admission must not interfere with an active publisher.
+                run_id=run_id if error is None else uuid.uuid4().hex,
+                admission_error=error,
+                run_started_at=accepted_at,
+            )
+            try:
+                async for event in iterator:
+                    yield event
+            finally:
+                await iterator.aclose()
         finally:
+            if claimed:
+                store._active_runs.discard(run_id)
+            if acquired:
+                lock.release()
             users = self._session_lock_users.get(session_id, 1) - 1
             if users <= 0:
                 self._session_lock_users.pop(session_id, None)
@@ -263,10 +304,6 @@ class _RuntimeSupport(ABC):
                     self._session_locks.pop(session_id, None)
             else:
                 self._session_lock_users[session_id] = users
-
-    @staticmethod
-    def _session_queue_wait_seconds() -> float:
-        return max(0.0, float(_SESSION_QUEUE_WAIT_SECONDS.get()))
 
     @classmethod
     def _normalized_execution_failure(

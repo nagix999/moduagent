@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.7.0
+
+- Add opt-in `ToolCalledExactlyOnce` requirements and versioned `ResultValidator`
+  checks for Standard and Plan. Rejected answers fail before publication,
+  conversation append, or a successful finalization checkpoint.
+- Checkpoint logical tool outcomes independently of the public trace. Reuse an
+  accepted answer on replay only with the same contract and an acceptance marker.
+- Check WAF evidence and RAG management results before reporting success.
+  Rejections now surface as `AgentRunError` with a stable code.
+
+## 0.6.4
+
+- Include session queue time in the run deadline and reject overlapping
+  attempts to resume one run on the same in-memory store and event loop.
+- Surface a recovery action on failed results and exceptions. Suppress fresh
+  retries after potentially effectful tool attempts, and stop advertising
+  resume when execution limits prevent progress.
+- Bind declared output codec configuration to the agent fingerprint.
+
 ## 0.6.3
 
 - Added an application-scoped `ExecutionRegistry` for selecting custom

@@ -81,6 +81,7 @@ class FinalizationService:
         content = response.message.content
         if content is None or not str(content).strip():
             raise ModelProtocolError("finalization response is empty")
+        await context.result_contract.validate(context.run, output)
         finalized = FinalizationResult(
             response=response,
             output=output,

@@ -8,10 +8,10 @@ order; each file is standalone.
 
 ## Before you start
 
-These examples target ModuAgent `0.6.3`. Install the exact version:
+These examples target ModuAgent `0.7.0`. Install the exact version:
 
 ```bash
-python -m pip install "moduagent==0.6.3"
+python -m pip install "moduagent==0.7.0"
 ```
 
 Alternatively, when running from a source checkout, install that working tree
