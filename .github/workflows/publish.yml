@@ -1,0 +1,252 @@
+name: Publish ModuAgent 0.20.1 to PyPI
+
+on:
+  push:
+    branches: ["release/0.20.1"]
+
+permissions: {}
+
+concurrency: publish-moduagent-0.20.1
+
+jobs:
+  build:
+    if: github.repository == 'nagix999/moduagent'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Build the exact source that passed the full CI matrix.
+          ref: 4d879a9f94c1018b0cc7710fc1d29aafc4c9ad51
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build and check the source distribution and wheel
+        run: |
+          test "$(git rev-parse HEAD)" = "4d879a9f94c1018b0cc7710fc1d29aafc4c9ad51"
+          python -m pip install build "twine>=7,<8"
+          python -m build
+          python -m twine check --strict dist/*
+          test "$(ls -1 dist | wc -l)" -eq 2
+          python - <<'PY'
+          import email, pathlib, zipfile
+
+          wheel = pathlib.Path("dist/moduagent-0.20.1-py3-none-any.whl")
+          with zipfile.ZipFile(wheel) as archive:
+              meta = email.message_from_bytes(archive.read("moduagent-0.20.1.dist-info/METADATA"))
+              assert meta["Name"] == "moduagent" and meta["Version"] == "0.20.1"
+              assert "moduagent/persistence/_lease.py" in archive.namelist()
+          PY
+          sha256sum dist/moduagent-0.20.1{.tar.gz,-py3-none-any.whl}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: moduagent-0.20.1
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/moduagent/0.20.1/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: moduagent-0.20.1
+          path: dist/
+      - name: Publish the checked distributions
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # An empty password selects PyPI Trusted Publishing.
+          password: ${{ secrets.PYPI_API_TOKEN || secrets.PYPI_TOKEN }}
+
+
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions: {}
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: moduagent-0.20.1
+          path: dist/
+      - name: Compare both public file digests with the CI artifacts
+        run: |
+          python - <<'PY'
+          import hashlib, json, pathlib, time, urllib.request, urllib.error
+
+          expected = {f.name: hashlib.sha256(f.read_bytes()).hexdigest()
+                      for f in pathlib.Path("dist").iterdir() if f.is_file()}
+          assert len(expected) == 2
+          for attempt in range(24):
+              try:
+                  with urllib.request.urlopen("https://pypi.org/pypi/moduagent/0.20.1/json", timeout=10) as response:
+                      data = json.load(response)
+                  assert data["info"]["version"] == "0.20.1"
+                  published = {file["filename"]: file["digests"]["sha256"]
+                               for file in data["urls"] if not file["yanked"]}
+                  if published == expected:
+                      print("PyPI verified", published)
+                      break
+              except urllib.error.URLError:
+                  pass
+              time.sleep(5)
+          else:
+              raise SystemExit("PyPI did not return the expected file digests")
+          PY
+      - name: Install from PyPI in a clean environment and check the public API
+        run: |
+          python -m venv /tmp/moduagent-verify
+          source /tmp/moduagent-verify/bin/activate
+          for attempt in {1..8}; do
+            if python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple/ --only-binary=moduagent --report report.json moduagent==0.20.1; then
+              break
+            fi
+            sleep 5
+          done
+          python -m pip check
+          python - <<'PY'
+          import hashlib, inspect, json, pathlib
+          from importlib.metadata import version
+          import moduagent
+
+          dist = next(item for item in json.loads(pathlib.Path("report.json").read_text())["install"]
+                      if item["metadata"]["name"] == "moduagent")
+          wheel = pathlib.Path("dist/moduagent-0.20.1-py3-none-any.whl")
+          assert dist["download_info"]["archive_info"]["hashes"]["sha256"] == hashlib.sha256(wheel.read_bytes()).hexdigest()
+          assert version("moduagent") == moduagent.__version__ == "0.20.1"
+          assert "lease_ttl_seconds" in inspect.signature(moduagent.RedisCheckpointStore).parameters
+          assert moduagent.ToolCalledExactlyOnce and moduagent.ResultValidator
+          assert "serialize_sessions" in inspect.signature(moduagent.RedisCheckpointStore).parameters
+          assert "execution_policy" in inspect.signature(moduagent.Agent.create).parameters
+          check = moduagent.ValidationResult(False, code="review", action="review")
+          assert check.action is moduagent.ValidationAction.REVIEW
+          assert moduagent.ExecutionPolicy("order", "1").max_regenerations == 0
+          assert moduagent.PolicyContext
+          store = moduagent.InMemoryApprovalStore()
+          assert moduagent.ApprovalPolicy(store).ttl_seconds > 0
+          store.close()
+          assert moduagent.FinishReason.WAITING_FOR_APPROVAL.value == "waiting_for_approval"
+          assert moduagent.SQLiteApprovalStore and moduagent.ApprovalRequest
+          assert inspect.iscoroutinefunction(moduagent.Agent.run_many)
+          assert inspect.isasyncgenfunction(moduagent.Agent.stream_text)
+          assert "session_id" in inspect.signature(moduagent.AgentResult).parameters
+          import asyncio
+          class Echo:
+              capabilities = moduagent.ModelCapabilities(streaming=False)
+              async def complete(self, request):
+                  return moduagent.ModelResponse(moduagent.Message.assistant(request.messages[-1].content))
+          async def verify_helpers():
+              agent = moduagent.Agent.create(model=Echo(), instructions="Repeat")
+              batch = await agent.run_many(["a", "b"], max_concurrency=2)
+              assert [r.unwrap() for r in batch] == ["a", "b"]
+              assert [text async for text in agent.stream_text("ok")] == ["ok"]
+          asyncio.run(verify_helpers())
+          from moduagent.options import PersistenceConfig, ObservabilityConfig
+          moduagent.Agent.from_config(moduagent.AgentConfig("test", "Echo"), model=Echo(), persistence=PersistenceConfig(), observability=ObservabilityConfig())
+          assert moduagent.ToolExecutionContext().operation_key("demo", "123")
+          from moduagent.testing import RunReport
+          assert "tool_failures" in inspect.signature(RunReport).parameters
+          from moduagent.testing import verify_model, verify_store, verify_tool, verify_engine
+          assert inspect.iscoroutinefunction(verify_model)
+          assert hasattr(moduagent.Agent, "from_config")
+          assert asyncio.run(verify_model(Echo())).ok
+          assert asyncio.run(verify_store(moduagent.InMemoryCheckpointStore(), kind="checkpoint", exercise=True)).ok
+          from moduagent.testing import ScriptedModel, ScriptedTool, EventRecorder, RunReport, preflight
+          async def verify_testing():
+              model = ScriptedModel("ok")
+              agent = moduagent.Agent.create(model=model, instructions="Repeat")
+              assert not preflight(agent)
+              result = await agent.run("Q", store_history=False)
+              model.assert_exhausted()
+              report = RunReport.from_result(result, check_passed=result.unwrap() == "ok")
+              assert RunReport.from_json(report.to_json()).version == moduagent.__version__
+              assert not report.compare(report).requires_review
+              from moduagent.testing import verify_scenario
+              verify_scenario(report, max_model_turns=1, require_check=True).assert_passed()
+              pathlib.Path("offline.json").write_text(report.to_json())
+          asyncio.run(verify_testing())
+          async def verify_unstarted():
+              save = ScriptedTool("save", side_effect_level="write")
+              model = ScriptedModel(moduagent.ToolCall("c", "save", {"unknown": 1}), "done")
+              agent = moduagent.Agent.create(model=model, instructions="Save.", tools=[save],
+                  requirements=[moduagent.ToolCalledExactlyOnce("save")])
+              result = await agent.run("test", store_history=False)
+              assert save.calls == 0 and result.run_usage["tool_rejected"] == 1
+              assert result.recovery_action == "STOP"
+          asyncio.run(verify_unstarted())
+          print("Verified installed moduagent", moduagent.__version__)
+          PY
+          moduagent --help
+          VLLM_MODEL=local VLLM_BASE_URL=http://127.0.0.1:8000/v1 moduagent check-model vllm --streaming
+          moduagent compare offline.json offline.json
+
+          python - <<'PY' > example.json
+          """Run a repeatable local scenario with no external model or tool calls."""
+
+          import asyncio
+          from contextlib import closing
+
+          from moduagent import (
+              Agent,
+              ApprovalPolicy,
+              EventType,
+              ExecutionPolicy,
+              InMemoryApprovalStore,
+              InMemoryCheckpointStore,
+              ToolCall,
+          )
+          from moduagent.testing import (
+              EventRecorder,
+              RunReport,
+              ScriptedModel,
+              ScriptedTool,
+              preflight,
+          )
+
+
+          async def main() -> None:
+              model = ScriptedModel(ToolCall("one", "save", {}), "Recorded")
+              save = ScriptedTool("save", "ok", side_effect_level="write")
+              recorder = EventRecorder()
+              with closing(InMemoryApprovalStore()) as reviews:
+                  agent = Agent.create(
+                      instructions="Save once and confirm.",
+                      model=model,
+                      tools=[save],
+                      event_sink=recorder,
+                      checkpoint_store=InMemoryCheckpointStore(),
+                      execution_policy=ExecutionPolicy(
+                          "demo", "1", approval=ApprovalPolicy(reviews)
+                      ),
+                  )
+                  assert not preflight(agent)
+                  paused = await agent.run("Save", session_id="test", store_history=False)
+                  assert paused.approval_id and save.calls == 0
+                  await reviews.decide(paused.approval_id, approved=True, reviewer="test")
+                  result = await agent.resume(paused.run_id, session_id="test")
+                  recorder.assert_order(
+                      EventType.RUN_PAUSED, EventType.TOOL_STARTED, EventType.RUN_COMPLETED
+                  )
+                  model.assert_exhausted()
+                  save.assert_exhausted()
+                  report = RunReport.from_result(
+                      result, check_passed=result.unwrap() == "Recorded"
+                  )
+                  report.assert_within(model_turns=2, tool_calls=1)
+                  print(report.to_json())
+
+
+          if __name__ == "__main__":
+              asyncio.run(main())
+          PY
+          moduagent compare example.json example.json
