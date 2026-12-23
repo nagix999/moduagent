@@ -1,0 +1,56 @@
+name: Publish ModuAgent 0.6.3 to PyPI
+
+on:
+  push:
+    branches: ["release/0.6.3"]
+
+permissions: {}
+
+concurrency: publish-moduagent-0.6.3
+
+jobs:
+  build:
+    if: github.repository == 'nagix999/moduagent'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Build the exact source that passed the full CI matrix.
+          ref: 10b318721c942b955073dd96eef9de3a9591d71d
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build and check the source distribution and wheel
+        run: |
+          python -m pip install build "twine>=7,<8"
+          python -m build
+          python -m twine check --strict dist/*
+          test "$(ls -1 dist | wc -l)" -eq 2
+          sha256sum dist/moduagent-0.6.3{.tar.gz,-py3-none-any.whl}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: moduagent-0.6.3
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/moduagent/0.6.3/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: moduagent-0.6.3
+          path: dist/
+      - name: Publish the checked distributions
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # An empty password selects PyPI Trusted Publishing.
+          password: ${{ secrets.PYPI_API_TOKEN || secrets.PYPI_TOKEN }}
