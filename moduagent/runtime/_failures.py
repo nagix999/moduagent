@@ -98,6 +98,10 @@ class ExceptionDetails:
             "retryable": self.retryable,
             "resumable": resumable,
         }
+        if isinstance(error, ResultRejectedError):
+            summary["validation_action"] = error.decision.action.value
+            if error.decision.code:
+                summary["validation_code"] = error.decision.code
         if isinstance(error, ModelGuardTripped):
             snapshot = error.snapshot
             summary.update(
@@ -463,7 +467,7 @@ def recovery_metadata(run: RunContext, metadata: Mapping[str, Any]) -> dict[str,
         action = "RECONCILE"
     elif summary.get("code") == "session_in_progress" and run.request.resume_run_id:
         action = "RECONCILE"
-    elif safety == "manual_required":
+    elif safety == "manual_required" or summary.get("validation_action") == "review":
         action = "MANUAL_REVIEW"
     elif summary.get("retryable"):
         action = "RETRY"

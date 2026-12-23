@@ -192,6 +192,10 @@ from moduagent.observability import (
     NoopEventSink,
 )
 from moduagent.output.validation import (
+    ExecutionPolicy,
+    PolicyContext,
+    ValidationAction,
+    ValidationResult,
     ResultValidationContext,
     ResultValidator,
     ToolCalledExactlyOnce,
@@ -311,7 +315,7 @@ from moduagent.tools import (
     tool,
 )
 
-__version__ = "0.8.2"
+__version__ = "0.9.0"
 
 __all__ = [
     "__version__",
@@ -511,6 +515,10 @@ __all__ = [
     "RunCheckpoint",
     "RunContext",
     "RunCoordinator",
+    "ExecutionPolicy",
+    "PolicyContext",
+    "ValidationAction",
+    "ValidationResult",
     "ResultValidationContext",
     "ResultValidator",
     "RunLimits",

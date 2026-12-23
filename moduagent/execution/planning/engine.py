@@ -7,7 +7,12 @@ from typing import Any, Protocol, runtime_checkable
 
 from moduagent.decision import DecisionKind, ExecutionDecision
 from moduagent.errors import ModuAgentError
-from moduagent.output.validation import ToolRequirementError
+from moduagent.output.validation import (
+    ResultRejectedError,
+    ToolRequirementError,
+    ValidationAction,
+    ValidatorExecutionError,
+)
 from moduagent.decision.planning import (
     ExecutionState,
     PlanAndExecutePolicy,
@@ -325,7 +330,31 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 continue
 
             if state.phase is PlanExecutionPhase.FINALIZE:
-                yield await self._finalize(context, state, services)
+                try:
+                    finished = await self._finalize(context, state, services)
+                except ResultRejectedError as exc:
+                    policy = context.result_contract.policy
+                    revise = getattr(self.policy, "replan_result", None)
+                    if (
+                        exc.decision.action is not ValidationAction.REPLAN
+                        or not policy
+                        or not policy.allow_replan
+                        or not callable(revise)
+                        or context.run.policy_state.get("_moduagent_tool_intent")
+                        or state.plan_progress.replan_count >= budget.max_replans
+                    ):
+                        raise
+                    self._sync_legacy(context, state)
+                    decision = await revise(context.run, exc.decision.code)
+                    if decision.kind is not DecisionKind.REPLAN:
+                        raise
+                    state = self._pull_state(context, state)
+                    async for event in self._revised(
+                        context, state, services, decision
+                    ):
+                        yield event
+                    continue
+                yield finished
                 return
 
             step = state.current_step
@@ -485,24 +514,10 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 continue
 
             if decision.kind is DecisionKind.REPLAN:
-                event = AgentEvent(
-                    EventType.PLAN_REVISED,
-                    context.run.run_id,
-                    {
-                        "plan_version": state.plan_progress.plan.version,
-                        "replan_count": state.plan_progress.replan_count,
-                        "reason": decision.metadata.get("reason"),
-                    },
-                    visibility=EventVisibility.INTERNAL,
-                )
-                yield await self._publish(context, services, event)
-                context.run.clear_internal_messages()
-                await self._checkpoint(
-                    context,
-                    state,
-                    services,
-                    DurableBoundary.REPLAN_COMPLETED,
-                )
+                async for event in self._revised(
+                    context, state, services, decision
+                ):
+                    yield event
                 continue
 
             if decision.kind is DecisionKind.COMMIT_STEP:
@@ -728,7 +743,15 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 services,
                 DurableBoundary.AFTER_TOOL_OUTCOME,
             )
-            if isinstance(exc, (asyncio.TimeoutError, ToolRequirementError)):
+            if isinstance(
+                exc,
+                (
+                    asyncio.TimeoutError,
+                    ToolRequirementError,
+                    ResultRejectedError,
+                    ValidatorExecutionError,
+                ),
+            ):
                 raise
             yield EngineEmission(
                 outcome=self._outcome(
@@ -927,19 +950,45 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
             DurableBoundary.AFTER_TOOL_OUTCOME,
         )
 
+    async def _revised(
+        self,
+        context: EngineContext,
+        state: PlanEngineState,
+        services: ExecutionServices,
+        decision: ExecutionDecision,
+    ) -> AsyncIterator[EngineEmission]:
+        event = AgentEvent(
+            EventType.PLAN_REVISED,
+            context.run.run_id,
+            {
+                "plan_version": state.plan_progress.plan.version,
+                "replan_count": state.plan_progress.replan_count,
+                "reason": decision.metadata.get("reason"),
+            },
+            visibility=EventVisibility.INTERNAL,
+        )
+        yield await self._publish(context, services, event)
+        context.run.clear_internal_messages()
+        await self._checkpoint(
+            context,
+            state,
+            services,
+            DurableBoundary.REPLAN_COMPLETED,
+        )
+
     async def _finalize(
         self,
         context: EngineContext,
         state: PlanEngineState,
         services: ExecutionServices,
     ) -> EngineEmission:
-        async def prepare() -> ModelRequest:
+        async def prepare(feedback: str) -> ModelRequest:
             self._sync_legacy(context, state)
             payload = self.policy.finalization_payload(context.run)
             request = ModelRequest(
                 messages=(
                     Message.system(context.config.instructions),
-                    Message.system(_FINALIZER_PROMPT),
+                    Message.system(_FINALIZER_PROMPT + feedback),
                     Message.user(json.dumps(payload, ensure_ascii=False, default=str)),
                 ),
                 tools=(),

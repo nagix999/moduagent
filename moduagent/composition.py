@@ -45,6 +45,7 @@ from moduagent.observability import (
 )
 from moduagent.output import OutputCodec, TextOutputCodec
 from moduagent.output.validation import (
+    ExecutionPolicy,
     ResultContract,
     ResultValidator,
     ToolCalledExactlyOnce,
@@ -388,6 +389,7 @@ def compose_agent(
     output_codec: OutputCodec | None = None,
     requirements: Iterable[ToolCalledExactlyOnce] = (),
     validators: Iterable[ResultValidator] = (),
+    execution_policy: ExecutionPolicy | None = None,
     event_sink: EventSink | None = None,
     diagnostic_sink: DiagnosticSink | None = None,
     diagnostic_timeout_seconds: float = 0.25,
@@ -454,10 +456,30 @@ def compose_agent(
     resolved_output = TextOutputCodec() if output_codec is None else output_codec
     codec_config = getattr(resolved_output, "configuration", None)
     codec_details: dict[str, Any] = {}
-    contract = ResultContract(tuple(requirements), tuple(validators))
+    custom = resolved_profile.kind == "custom"
+    requirements = tuple(requirements)
+    validators = tuple(validators)
+    contract = ResultContract(
+        requirements,
+        validators,
+        execution_policy,
+        outcome_only=custom and bool(requirements or validators or execution_policy),
+    )
     if contract.enabled:
-        if resolved_profile.kind == "custom":
-            raise ConfigurationError("result checks require Standard or Plan execution")
+        if custom and getattr(execution_engine, "outcome_only", False) is not True:
+            raise ConfigurationError(
+                "result checks require Standard or Plan or an outcome-only engine"
+            )
+        if custom and checkpoint_store is not None:
+            raise ConfigurationError("outcome-only checks do not support checkpoints")
+        if (
+            contract.policy
+            and contract.policy.allow_replan
+            and resolved_profile.kind != "plan"
+        ):
+            raise ConfigurationError("allow_replan requires Plan execution")
+        if custom and contract.policy and contract.policy.max_regenerations:
+            raise ConfigurationError("custom engines cannot regenerate final output")
         for rule in contract.requirements:
             if rule.name not in tool_registry:
                 raise ConfigurationError(f"unknown required tool: {rule.name}")

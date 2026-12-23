@@ -2284,6 +2284,13 @@ class PlanAndExecutePolicy:
             },
         )
 
+    async def replan_result(
+        self, context: RunContext, code: str
+    ) -> ExecutionDecision:
+        return await self._replan(
+            context, self._state(context), "Final validation failed: " + code
+        )
+
     async def _replan(
         self,
         context: RunContext,

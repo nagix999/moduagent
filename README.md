@@ -10,7 +10,7 @@ Start with a normal model or Tool-calling loop. Add bounded Context Memory,
 validated Pydantic output, strict Plan-and-Execute, checkpoint recovery,
 Skills, and observability only when your application needs them.
 
-> Current version: **0.8.2** · Status: **Alpha** · Python **3.10+** · **MIT License**
+> Current version: **0.9.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
 
 New to ModuAgent? Follow the five short steps below. They use the stable Quick
 API; the explicit component API remains available for advanced composition.
@@ -47,8 +47,12 @@ Agent ──► Execution profile ──► Model
 - Tools are typed Python functions the model may call.
 - An execution profile controls how work proceeds.
 - An output codec returns text or a validated Pydantic object.
-- Optional `ToolCalledExactlyOnce` and `ResultValidator` checks gate publication
-  on tool success and business evidence. See the [WAF example](examples/triage_waf_logs.py).
+- `ToolCalledExactlyOnce` and `ResultValidator` can gate publication on tool
+  success and checks against records owned by your application.
+- [`ExecutionPolicy`](examples/execution_policy.py) checks model attempts and
+  tool batches. A final validator can request manual review, bounded tool-free
+  regeneration or an opt-in Plan revision. Run `python -m examples.execution_policy`
+  offline to see one rejected answer replaced before publication.
 - A conversation store saves history; a memory policy selects the model view.
 - A checkpoint store saves interrupted runs for safe recovery. Workers sharing
   Redis can opt into [run leases](examples/PRODUCTION.md) with
@@ -82,10 +86,10 @@ server; ModuAgent does not host a model itself.
 Install the package:
 
 ```bash
-python -m pip install "moduagent==0.8.2"
+python -m pip install "moduagent==0.9.0"
 ```
 
-If your package index does not contain `0.8.2` yet and you already have a 0.8
+If your package index does not contain `0.9.0` yet and you already have a 0.9
 source checkout, install it from the repository root:
 
 ```bash

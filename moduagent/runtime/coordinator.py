@@ -13,6 +13,7 @@ from moduagent.errors import (
     CheckpointNotFoundError,
     RunLeaseLostError,
     ConfigurationError,
+    ExecutionInvariantError,
     PersistenceError,
     StateMigrationError,
 )
@@ -264,25 +265,53 @@ class AgentRuntime(_RuntimeSupport):
                 yield pending
 
             context.status = RunStatus.RUNNING
-            await self._within(deadline, lifecycle.initialize)
+            outcome_only = self.result_contract.outcome_only
+            if outcome_only:
+                messages = list(context.messages)
+                pending_messages = list(context.new_messages)
+            try:
+                await self._within(deadline, lifecycle.initialize)
 
-            for pending in events.drain_events():
-                yield pending
+                for pending in events.drain_events():
+                    yield pending
 
-            driver = drive_engine(
-                self.engine.execute(engine_context, lifecycle.state, services),
-                events,
-                run_id=run_id,
-                deadline=deadline,
-                publish=self._dispatcher.publish_engine_event,
-                lease=lease,
-            )
-            async with aclosing(driver):
-                async for item in driver:
-                    if isinstance(item, EngineOutcome):
-                        outcome = item
-                    else:
-                        yield item
+                driver = drive_engine(
+                    self.engine.execute(engine_context, lifecycle.state, services),
+                    events,
+                    run_id=run_id,
+                    deadline=deadline,
+                    publish=self._dispatcher.publish_engine_event,
+                    lease=lease,
+                    outcome_only=outcome_only,
+                )
+                async with aclosing(driver):
+                    async for item in driver:
+                        if isinstance(item, EngineOutcome):
+                            outcome = item
+                        else:
+                            yield item
+            finally:
+                if outcome_only:
+                    changed = (
+                        context.messages != messages
+                        or context.new_messages != pending_messages
+                    )
+                    context.messages[:] = messages
+                    context.new_messages[:] = pending_messages
+            if context.policy_failure is not None:
+                raise context.policy_failure
+            if outcome_only:
+                if changed:
+                    raise ExecutionInvariantError(
+                        "outcome-only engines cannot write conversation messages"
+                    )
+                if outcome.finish_reason is FinishReason.COMPLETED:
+                    await self._within(
+                        deadline,
+                        lambda: self.result_contract.validate(context, outcome.output),
+                    )
+                else:
+                    outcome = replace(outcome, output=None)
 
             result, event_type = await self._finish_outcome(
                 engine_context,
@@ -318,7 +347,7 @@ class AgentRuntime(_RuntimeSupport):
                 await lifecycle.save_interrupted()
             raise
         except Exception as cause:
-            exc = cause
+            exc = context.policy_failure or cause
             if lease is not None and lease.lost.done():
                 exc = RunLeaseLostError("run lease lost")
                 context.primary_failure = None

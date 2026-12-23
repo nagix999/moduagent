@@ -153,6 +153,8 @@ _AGENT_ERROR_TEXT_FIELDS = frozenset(
         "phase",
         "step_id",
         "failure_id",
+        "validation_action",
+        "validation_code",
     }
 )
 _AGENT_ERROR_BOOL_FIELDS = frozenset({"retryable", "resumable"})

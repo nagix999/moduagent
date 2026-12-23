@@ -235,6 +235,13 @@ class RuntimeServices:
     ) -> ModelResponse:
         return await self.models.request_model(context, request, phase=phase)
 
+    @staticmethod
+    def _require_publication_support(context: EngineContext) -> None:
+        if context.result_contract.outcome_only:
+            raise ExecutionInvariantError(
+                "outcome-only engines must return a single outcome"
+            )
+
     def stream_model(
         self,
         context: EngineContext,
@@ -245,6 +252,7 @@ class RuntimeServices:
         delta_visibility: EventVisibility = EventVisibility.PUBLIC,
         delta_data: Mapping[str, Any] | None = None,
     ) -> AsyncIterator[ModelChunk]:
+        self._require_publication_support(context)
         return self.models.stream_model(
             context,
             request,
@@ -281,6 +289,7 @@ class RuntimeServices:
         *,
         phase: str,
     ) -> FinalizationResult:
+        self._require_publication_support(context)
         return await self.finalization.finalize(context, request, phase=phase)
 
     async def persist_finalization(
@@ -288,6 +297,7 @@ class RuntimeServices:
         context: EngineContext,
         finalized: FinalizationResult,
     ) -> FinalizationResult:
+        self._require_publication_support(context)
         return await self.finalization.persist_finalization(context, finalized)
 
     async def emit_finalization(
@@ -297,6 +307,7 @@ class RuntimeServices:
         *,
         phase: str,
     ) -> None:
+        self._require_publication_support(context)
         await self.finalization.emit_finalization(context, finalized, phase=phase)
 
     async def checkpoint(
@@ -320,9 +331,11 @@ class RuntimeServices:
     async def publish_event(
         self, context: EngineContext, event: AgentEvent
     ) -> AgentEvent:
+        self._require_publication_support(context)
         return await self.events.publish_event(context, event)
 
     async def defer_event(self, context: EngineContext, event: AgentEvent) -> None:
+        self._require_publication_support(context)
         # Direct answers are already checkpointed and promoted at this point.
         # As with staged finalization, do not stream before history acknowledges.
         if (

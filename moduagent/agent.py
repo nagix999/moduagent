@@ -32,7 +32,11 @@ from moduagent.models import ModelClient
 from moduagent.observability import DiagnosticSink, EventSink
 from moduagent.output import OutputCodec, PydanticOutputCodec
 from moduagent.output.replay import verify_structured_replay
-from moduagent.output.validation import ResultValidator, ToolCalledExactlyOnce
+from moduagent.output.validation import (
+    ExecutionPolicy,
+    ResultValidator,
+    ToolCalledExactlyOnce,
+)
 from moduagent.persistence import (
     CheckpointStore,
     ConversationStore,
@@ -62,6 +66,7 @@ class Agent:
         tools: Iterable[Tool] = (),
         requirements: Iterable[ToolCalledExactlyOnce] = (),
         validators: Iterable[ResultValidator] = (),
+        execution_policy: ExecutionPolicy | None = None,
         execution: str | ExecutionProfile = "standard",
         execution_registry: ExecutionRegistry | None = None,
         output: type[BaseModel] | OutputCodec | None = None,
@@ -139,6 +144,7 @@ class Agent:
             output_codec=output_codec,
             requirements=requirements,
             validators=validators,
+            execution_policy=execution_policy,
             conversation_store=conversation_store,
             checkpoint_store=checkpoint_store,
             event_sink=event_sink,
@@ -163,6 +169,7 @@ class Agent:
         tools: Iterable[Tool] = (),
         requirements: Iterable[ToolCalledExactlyOnce] = (),
         validators: Iterable[ResultValidator] = (),
+        execution_policy: ExecutionPolicy | None = None,
         conversation_store: ConversationStore | None = None,
         decision_policy: DecisionPolicy | None = None,
         execution_profile: ExecutionProfile | None = None,
@@ -252,6 +259,7 @@ class Agent:
             output_codec=output_codec,
             requirements=requirements,
             validators=validators,
+            execution_policy=execution_policy,
             event_sink=event_sink,
             diagnostic_sink=diagnostic_sink,
             diagnostic_timeout_seconds=diagnostic_timeout_seconds,
