@@ -50,7 +50,9 @@ async def measure(root: Path) -> None:
             )
 
     model = Model()
-    agent = ma.Agent.create(model=model, instructions="Return inventory.", output=Response)
+    agent = ma.Agent.create(
+        model=model, instructions="Return inventory.", output=Response
+    )
     elapsed = []
     for index in range(230):
         start = perf_counter_ns()

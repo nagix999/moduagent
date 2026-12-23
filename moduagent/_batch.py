@@ -26,7 +26,9 @@ async def run_batch(
         raise TypeError("every input must be a string")
     sessions = None
     if session_ids is not None:
-        if isinstance(session_ids, (str, bytes)) or not isinstance(session_ids, Sequence):
+        if isinstance(session_ids, (str, bytes)) or not isinstance(
+            session_ids, Sequence
+        ):
             raise TypeError("session_ids must be a sequence of strings")
         sessions = tuple(session_ids)
         if len(sessions) != len(inputs) or not all(
@@ -52,8 +54,7 @@ async def run_batch(
             )
 
     tasks = [
-        asyncio.create_task(worker())
-        for _ in range(min(max_concurrency, len(inputs)))
+        asyncio.create_task(worker()) for _ in range(min(max_concurrency, len(inputs)))
     ]
     try:
         await asyncio.gather(*tasks)

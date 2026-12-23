@@ -18,7 +18,8 @@ class ModelSchemaCache:
         method = model.model_json_schema
         # Custom adapters and dynamic schema generators keep their call semantics.
         if (
-            getattr(method, "__func__", None) is not BaseModel.model_json_schema.__func__
+            getattr(method, "__func__", None)
+            is not BaseModel.model_json_schema.__func__
             or not getattr(model, "__pydantic_complete__", False)
             or callable(model.model_config.get("json_schema_extra"))
             or getattr(model.__get_pydantic_json_schema__, "__func__", None)

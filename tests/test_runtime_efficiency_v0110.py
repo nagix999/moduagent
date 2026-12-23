@@ -74,7 +74,10 @@ def test_one_schema_compilation_and_no_request_data_shared(monkeypatch):
             schema["properties"]["count"]["type"] = "changed by client"
         assert len(calls) == 1
         Output.model_rebuild(force=True)
-        assert agent.runtime.output_codec.schema()["properties"]["count"]["type"] == "integer"
+        assert (
+            agent.runtime.output_codec.schema()["properties"]["count"]["type"]
+            == "integer"
+        )
         assert len(calls) == 2
 
     asyncio.run(scenario())
@@ -251,10 +254,12 @@ def test_batch_and_text_helpers_keep_approval_recoverable():
             model=model,
             instructions="Save.",
             tools=[save],
-            execution_policy=ExecutionPolicy("review", "1", approval=ApprovalPolicy(reviews)),
+            execution_policy=ExecutionPolicy(
+                "review", "1", approval=ApprovalPolicy(reviews)
+            ),
             checkpoint_store=InMemoryCheckpointStore(),
         )
-        first, = await agent.run_many(["Q"])
+        (first,) = await agent.run_many(["Q"])
         assert first.approval_id and not writes
         await reviews.decide(first.approval_id, approved=True, reviewer="alice")
         result = await agent.resume(first.run_id, session_id=first.session_id)
@@ -262,7 +267,10 @@ def test_batch_and_text_helpers_keep_approval_recoverable():
         with pytest.raises(AgentRunError) as caught:
             async for _ in agent.stream_text("Q", session_id="s"):
                 pytest.fail("pending tools cannot emit answer text")
-        assert caught.value.approval_id and caught.value.recovery_action == "AWAIT_APPROVAL"
+        assert (
+            caught.value.approval_id
+            and caught.value.recovery_action == "AWAIT_APPROVAL"
+        )
         assert (await reviews.get(caught.value.approval_id)).status == "pending"
         assert len(writes) == 1
         reviews.close()

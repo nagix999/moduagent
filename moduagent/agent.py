@@ -493,7 +493,10 @@ class Agent:
                 if not emitted:
                     # Clients without streaming support may only return the
                     # accepted message. Preserve its canonical structured JSON.
-                    if result.messages and result.messages[-1].role is MessageRole.ASSISTANT:
+                    if (
+                        result.messages
+                        and result.messages[-1].role is MessageRole.ASSISTANT
+                    ):
                         content = result.messages[-1].content
                     elif isinstance(result.output, str):
                         content = result.output
