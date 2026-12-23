@@ -1051,13 +1051,16 @@ return 1
 """
 
 # Redis executes the check and existing append_once script as one operation.
-_GUARDED_APPEND = """
+_GUARDED_APPEND = (
+    """
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return -2 end
 local KEYS = {KEYS[2], KEYS[3]}
 local args = {}
 for i = 2, #ARGV do args[i-1] = ARGV[i] end
 local ARGV = args
-""" + _REDIS_APPEND_ONCE_SCRIPT
+"""
+    + _REDIS_APPEND_ONCE_SCRIPT
+)
 
 
 async def append_with_lease(
