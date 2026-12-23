@@ -12,6 +12,9 @@ from moduagent.skills import SkillError, SkillRegistry, validate_skill_name
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="moduagent")
     commands = parser.add_subparsers(dest="command", required=True)
+    compare = commands.add_parser("compare", help="Compare two offline run reports")
+    compare.add_argument("baseline", type=Path)
+    compare.add_argument("candidate", type=Path)
     skills = commands.add_parser("skills", help="Create and validate Agent Skills")
     skill_commands = skills.add_subparsers(dest="skill_command", required=True)
 
@@ -47,6 +50,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.command == "compare":
+            from moduagent.testing import RunReport
+
+            baseline = RunReport.from_json(args.baseline.read_text(encoding="utf-8"))
+            candidate = RunReport.from_json(args.candidate.read_text(encoding="utf-8"))
+            comparison = candidate.compare(baseline)
+            print(comparison.to_json())
+            return int(comparison.requires_review)
         if args.skill_command == "init":
             return _init_skill(args.name, Path(args.path), args.resources)
         if args.skill_command == "validate":

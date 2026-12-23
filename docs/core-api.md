@@ -1,11 +1,11 @@
 # ModuAgent Core API
 
-이 문서는 0.13에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
+이 문서는 0.14에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
 
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.13.0
+python -m pip install moduagent==0.14.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -627,3 +627,47 @@ print(usage.model_turns, usage.total_tokens, usage.failed)
 원래 순서대로 결과가 필요하면 `run_many`와 `BatchUsage.from_results(results)`를
 사용하세요. 재개 결과는 누적 수치이므로 실행 ID별 마지막 결과 한 건만 합산하세요.
 토큰은 공급자가 보고한 값이며, 누락되면 0으로 집계될 수 있습니다.
+
+## 외부 호출 없는 실행 테스트
+
+[승인과 재개 예제](../examples/offline_testing.py)는 모의 모델과 도구만으로 실행합니다.
+일반 도구를 등록하면 실제로 호출될 수 있습니다. 테스트 전용 저장소와
+`moduagent.testing`의 `ScriptedTool`을 함께 사용하세요.
+
+```python
+from moduagent import Agent
+from moduagent.testing import RunReport, ScriptedModel, preflight
+
+model = ScriptedModel("ok")
+agent = Agent.create(instructions="Reply.", model=model)
+findings = preflight(agent)
+result = await agent.run("Q", store_history=False)
+model.assert_exhausted()
+report = RunReport.from_result(result, check_passed=result.unwrap() == "ok")
+report.assert_within(model_turns=1, tool_calls=0)
+```
+
+- `preflight(agent)`는 확정된 설정만 읽어 도구 분류, 승인 범위, 호출 예산과 추적 설정을 확인합니다.
+  경고가 없어도 외부 연결이나 업무 처리 성공이 보장되지는 않습니다.
+- `ScriptedModel`은 순서대로 문자열, `ToolCall`, `ModelResponse`, 예외 또는 요청을 받는
+  콜백을 처리합니다. `ScriptedTool`은 입력 스키마로 검증한 인수 사전을 콜백에 전달합니다.
+  두 객체 모두 호출 횟수와 남은 응답을 추적합니다. 동시 실행에서는 호출 순서가 달라질 수 있습니다.
+- `EventRecorder`는 이벤트 종류만 기록합니다. `assert_order`로 중간에 다른 이벤트가 있어도
+  지정한 순서를 확인할 수 있습니다. 정확한 횟수는 `assert_count`로 확인하세요.
+- `RunReport`에는 버전, 종료 사유, 복구 방법, 도구 이름과 순서, 카운터, 소요 시간,
+  선택적인 검증 통과 여부가 들어갑니다. 프롬프트, 인수와 응답 원문은 제외합니다.
+  도구 순서는 공개 추적 설정과 한도에 따르며 소요 시간은 해당 실행 구간의 측정값입니다.
+
+같은 입력과 모의 응답, 검증 조건으로 버전별 환경에서 보고서를 만들어 비교하세요.
+
+```bash
+python examples/offline_testing.py > baseline.json
+# 다른 버전의 환경에서 같은 시나리오를 실행합니다.
+python examples/offline_testing.py > candidate.json
+moduagent compare baseline.json candidate.json
+```
+
+종료 코드는 차이가 허용 범위에 있으면 0, 종료 상태, 복구 방법, 도구 순서 또는 검증 결과가
+바뀌거나 호출 수와 총 토큰 중 하나라도 증가하면 1입니다. 잘못된 보고서는 2입니다.
+시간 차이는 참고용입니다. 같은 실패가 반복돼도 차이가 없을 수 있으므로 실행 성공 여부는
+테스트에서 따로 확인하세요. 토큰을 보고하지 않는 모의 응답으로는 실제 요금을 추정할 수 없습니다.

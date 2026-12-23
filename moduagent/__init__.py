@@ -1,4 +1,5 @@
 from moduagent._batch import BatchUsage
+from moduagent._version import __version__
 from moduagent.agent import Agent
 from moduagent.approvals import (
     ApprovalError,
@@ -325,8 +326,6 @@ from moduagent.tools import (
     is_tool_argument_fingerprint,
     tool,
 )
-
-__version__ = "0.13.0"
 
 __all__ = [
     "__version__",
