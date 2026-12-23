@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.17.0
+
+- Add moduagent check-model for offline adapter declarations and opt-in live
+  checks with vLLM and Ollama. Keep request and response data out of reports.
+- Exercise approved writes after process termination with Redis and SQLite,
+  test approval store outages, and resume snapshots from prior distributions.
+- Add an offline latency and memory benchmark with bounded history and
+  concurrent runs. Keep ProductionProfile write restrictions in place.
+
 ## 0.16.0
 
 - Check model capabilities, tool schemas, engine state codecs and stores from

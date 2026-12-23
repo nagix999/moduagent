@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -15,6 +17,18 @@ def build_parser() -> argparse.ArgumentParser:
     compare = commands.add_parser("compare", help="Compare two offline run reports")
     compare.add_argument("baseline", type=Path)
     compare.add_argument("candidate", type=Path)
+    check = commands.add_parser(
+        "check-model",
+        help="Check model declarations or send explicit synthetic probes",
+        allow_abbrev=False,
+    )
+    check.add_argument("provider", choices=("vllm", "ollama"))
+    check.add_argument(
+        "--live", action="store_true", help="Send potentially billable requests"
+    )
+    check.add_argument("--streaming", action="store_true")
+    check.add_argument("--tool-calling", action="store_true")
+    check.add_argument("--structured-output", action="store_true")
     skills = commands.add_parser("skills", help="Create and validate Agent Skills")
     skill_commands = skills.add_subparsers(dest="skill_command", required=True)
 
@@ -49,6 +63,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "check-model":
+        try:
+            return asyncio.run(_check_model(args))
+        except Exception:
+            print("Check the model environment and client settings.", file=sys.stderr)
+            return 2
     try:
         if args.command == "compare":
             from moduagent.testing import RunReport
@@ -104,6 +124,46 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     raise AssertionError("unknown command")
+
+
+async def _check_model(args: argparse.Namespace) -> int:
+    from moduagent.models import OllamaClient, VLLMClient
+    from moduagent.testing import verify_model
+
+    prefix = args.provider.upper()
+    endpoint = os.environ.get(prefix + "_BASE_URL", "").strip()
+    name = os.environ.get(prefix + "_MODEL", "").strip()
+    if not name or not endpoint:
+        print(f"Set {prefix}_MODEL and {prefix}_BASE_URL.", file=sys.stderr)
+        return 2
+    if args.provider == "vllm":
+        client = VLLMClient.from_env(
+            default_options={"temperature": 0, "max_tokens": 128}
+        )
+    else:
+        client = OllamaClient(
+            model=name,
+            base_url=endpoint,
+            default_options={"temperature": 0, "num_predict": 128},
+        )
+    async with client:
+        report = await verify_model(
+            client,
+            live=args.live,
+            check_streaming=args.streaming,
+            check_tool_calling=args.tool_calling,
+            check_structured_output=args.structured_output,
+            timeout=60,
+        )
+    payload = {
+        "provider": args.provider,
+        "live": args.live,
+        "passed": report.passed,
+        "failed": report.failed,
+        "skipped": report.skipped,
+    }
+    print(json.dumps(payload))
+    return int(not report.ok or (args.live and bool(report.skipped)))
 
 
 def _init_skill(name: str, root: Path, resources: str) -> int:
