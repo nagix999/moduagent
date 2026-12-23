@@ -16,6 +16,7 @@ from moduagent.errors import (
 )
 from moduagent.execution.base import EngineContext
 from moduagent.messages import ToolCall
+from moduagent.persistence._lease import RedisRunLease
 from moduagent.runtime._services.diagnostics import FailureRecorder, current_step_id
 from moduagent.runtime._services.events import ServiceEvents
 from moduagent.runtime._services.persistence import PersistenceService
@@ -59,6 +60,7 @@ class ToolService:
     """Own the pre-invocation checks, execution and auditing for tool batches."""
 
     executor: ToolExecutor
+    lease: RedisRunLease | None
     schemas: Callable[[RunContext], tuple[ToolSchema, ...]]
     record_trace: Callable[[RunContext, ToolCall, ToolResult], None]
     identity: Mapping[str, Any]
@@ -189,8 +191,12 @@ class ToolService:
             if isinstance(tenant_id, str) and isinstance(principal_id, str)
             else None
         )
+        batch = context.run.policy_state.get("_moduagent_tool_batch", 0) + 1
+        context.run.policy_state["_moduagent_tool_batch"] = batch
         return ToolExecutionContext(
             run_id=context.run.run_id,
+            _batch_index=batch,
+            _before_invoke=self.lease.refresh if self.lease is not None else None,
             session_id=context.run.request.session_id,
             user_context=dict(context.run.request.user_context),
             metadata={
@@ -224,6 +230,8 @@ class ToolService:
             execute = getattr(self.executor, "execute_many", None)
         if not callable(execute):
             raise ToolInvocationError("Tool executor must provide a batch operation")
+        if len({call.id for call in calls}) != len(calls):
+            raise ToolInvocationError("duplicate tool call IDs in one batch")
         tool_context = self._execution_context(context, calls)
         capabilities = context.model_capabilities
         parallel = bool(

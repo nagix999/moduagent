@@ -17,6 +17,7 @@ from moduagent.execution.base import (
 )
 from moduagent.messages import ToolCall
 from moduagent.models import ModelChunk, ModelClient, ModelRequest, ModelResponse
+from moduagent.persistence import CheckpointStore, RedisCheckpointStore
 from moduagent.runtime._checkpoint_writer import CheckpointWriter
 from moduagent.runtime._services.diagnostics import FailureRecorder
 from moduagent.runtime._services.events import EventBuffer, ServiceEvents
@@ -52,6 +53,7 @@ class RuntimeServices:
     deadline: float
     event_identity: InitVar[Mapping[str, Any]]
     fingerprint: InitVar[str | None]
+    run_store: InitVar[CheckpointStore | None]
     failures: FailureRecorder = field(init=False)
     _bound_context: EngineContext | None = field(default=None, init=False)
     _remaining: Callable[[], float] = field(init=False)
@@ -68,23 +70,24 @@ class RuntimeServices:
         runtime: AgentRuntime,
         event_identity: Mapping[str, Any],
         fingerprint: str | None,
+        run_store: CheckpointStore | None,
     ) -> None:
         self.progress = RunProgress(main_model_only=runtime._legacy_direct)
         self._remaining = partial(runtime._remaining, self.deadline)
         self.events = ServiceEvents(runtime._dispatcher, EventBuffer())
         self.failures = FailureRecorder(runtime.diagnostic_reporter)
         self.memory = runtime._memory
-        writer = CheckpointWriter(
-            store=runtime.checkpoint_store,
-            fingerprint=fingerprint,
-        )
+        writer = CheckpointWriter(store=run_store, fingerprint=fingerprint)
+        lease = None
+        if isinstance(run_store, RedisCheckpointStore):
+            lease = run_store._run_lease
         self.persistence = PersistenceService(
             writer=writer,
             events=self.events,
             progress=self.progress,
             remaining=self._remaining,
             persist_messages=partial(
-                runtime._persist_pending_messages, deadline=self.deadline
+                runtime._persist_pending_messages, deadline=self.deadline, lease=lease
             ),
         )
         self.models = ModelService(
@@ -97,6 +100,7 @@ class RuntimeServices:
         )
         self.tools = ToolService(
             executor=runtime.tool_executor,
+            lease=lease,
             schemas=runtime._tool_schemas,
             record_trace=runtime._record_tool_trace,
             identity=event_identity,

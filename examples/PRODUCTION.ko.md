@@ -113,6 +113,7 @@ checkpoints = RedisCheckpointStore(
     redis,
     key_prefix="moduagent:checkpoint:",
     ttl_seconds=24 * 60 * 60,
+    lease_ttl_seconds=30,
 )
 agent = build_agent(
     model,
@@ -122,6 +123,10 @@ agent = build_agent(
 
 result = await agent.resume(saved_run_id, session_id=saved_session_id)
 ```
+
+위 예제는 모든 워커가 같은 Redis와 접두사를 사용한다고 가정합니다.
+`lease_ttl_seconds`를 생략하면 분산 실행 보호는 꺼져 있습니다.
+[실행권 관리와 외부 쓰기](../docs/operations.md#여러-워커의-실행권-관리)를 참고하세요.
 
 resume에는 동일 session과 호환되는 Agent fingerprint가 필요합니다.
 `resume_safety`가 `manual_required`인 checkpoint는 자동 재생하면 안 됩니다.

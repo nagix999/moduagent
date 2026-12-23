@@ -88,6 +88,7 @@ def _scoped_tool_context(
         metadata=metadata,
         tool_call_id=call.id,
         attempt=1,
+        _before_invoke=None,
     )
 
 
@@ -683,6 +684,10 @@ class ToolRuntime:
 
         for attempt in range(1, attempts + 1):
             attempt_context = call_context.for_call(call.id, attempt=attempt)
+            # Check after authorization, semaphore waits and retry backoff.
+            # Ownership failures must never enter the Tool retry loop.
+            if context._before_invoke is not None:
+                await context._before_invoke()
             try:
                 invocation = self._invoke_tool(tool, arguments, attempt_context)
                 value = (

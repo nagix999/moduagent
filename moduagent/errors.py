@@ -10,7 +10,11 @@ class ModuAgentError(Exception):
 
 
 class RunInProgressError(ModuAgentError):
-    """Another local owner is still processing this run."""
+    """Another owner is still processing this run."""
+
+
+class RunLeaseUnavailableError(ModuAgentError):
+    """The shared owner could not be established before starting work."""
 
 
 class AgentRunError(ModuAgentError, RuntimeError):
@@ -110,6 +114,10 @@ class SkillError(ModuAgentError, RuntimeError):
 
 class PersistenceError(ModuAgentError, RuntimeError):
     """Conversation or checkpoint persistence failed."""
+
+
+class RunLeaseLostError(PersistenceError):
+    """This worker can no longer prove ownership of the current run."""
 
 
 class CheckpointNotFoundError(PersistenceError, LookupError):

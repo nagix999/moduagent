@@ -12,7 +12,11 @@ from typing import Any, TypeVar
 from moduagent.config import AgentConfig
 from moduagent.decision import DecisionPolicy, PlanAndExecutePolicy
 from moduagent.decision.planning import ExecutionState
-from moduagent.errors import PersistenceError, RunInProgressError
+from moduagent.errors import (
+    PersistenceError,
+    RunInProgressError,
+    RunLeaseUnavailableError,
+)
 from moduagent.execution.base import ExecutionEngine
 from moduagent.execution.planning import PlanExecutionEngine
 from moduagent.execution.standard import StandardExecutionEngine
@@ -26,7 +30,10 @@ from moduagent.persistence import (
     CheckpointStore,
     ConversationStore,
     InMemoryCheckpointStore,
+    RedisCheckpointStore,
 )
+from moduagent.persistence._lease import RedisRunLease
+from moduagent.persistence.conversation import append_with_lease
 from moduagent.runtime._delegation import run_deadlines
 from moduagent.runtime._event_dispatcher import EventDispatcher
 from moduagent.runtime._services.memory import MemoryService
@@ -147,6 +154,7 @@ class _RuntimeSupport(ABC):
         run_id: str,
         admission_error: Exception | None,
         run_started_at: float,
+        run_store: CheckpointStore | None,
     ) -> AsyncGenerator[AgentEvent, None]: ...
 
     async def execute(self, request: RunRequest) -> AgentResult:
@@ -261,6 +269,7 @@ class _RuntimeSupport(ABC):
         store = self.checkpoint_store
         run_id = request.resume_run_id or request.assigned_run_id or uuid.uuid4().hex
         error = None
+        lease = None
         try:
             try:
                 deadline, _ = run_deadlines(
@@ -270,7 +279,16 @@ class _RuntimeSupport(ABC):
                 )
                 await self._within(deadline, lock.acquire)
                 acquired = True
-            except asyncio.TimeoutError as exc:
+                if isinstance(store, RedisCheckpointStore):
+                    store = store._for_run(run_id)
+                    lease = store._run_lease
+                    if lease is not None:
+                        await self._within(deadline, lambda: lease.acquire(deadline))
+            except (
+                asyncio.TimeoutError,
+                RunInProgressError,
+                RunLeaseUnavailableError,
+            ) as exc:
                 error = exc
             if acquired and isinstance(store, InMemoryCheckpointStore):
                 if run_id in store._active_runs:
@@ -286,6 +304,7 @@ class _RuntimeSupport(ABC):
                 run_id=run_id if error is None else uuid.uuid4().hex,
                 admission_error=error,
                 run_started_at=accepted_at,
+                run_store=store if error is None else None,
             )
             try:
                 async for event in iterator:
@@ -304,6 +323,8 @@ class _RuntimeSupport(ABC):
                     self._session_locks.pop(session_id, None)
             else:
                 self._session_lock_users[session_id] = users
+            if lease is not None:
+                await lease.close()
 
     @classmethod
     def _normalized_execution_failure(
@@ -791,6 +812,7 @@ class _RuntimeSupport(ABC):
         self,
         context: RunContext,
         deadline: float,
+        lease: RedisRunLease | None = None,
     ) -> None:
         if not context.new_messages:
             return
@@ -804,12 +826,17 @@ class _RuntimeSupport(ABC):
             raw_batch = context.metadata.get(_PERSISTENCE_BATCH_METADATA_KEY, 0)
             if type(raw_batch) is not int or raw_batch < 0:
                 raise ValueError("conversation persistence batch is invalid")
+            args = (
+                context.request.session_id,
+                f"{context.run_id}:conversation:{raw_batch}",
+                tuple(context.new_messages),
+            )
             await self._persistence_within(
                 deadline,
-                lambda: append_once(
-                    context.request.session_id,
-                    f"{context.run_id}:conversation:{raw_batch}",
-                    tuple(context.new_messages),
+                lambda: (
+                    append_once(*args)
+                    if lease is None
+                    else append_with_lease(self.conversation_store, lease, *args)
                 ),
                 operation="conversation",
             )
@@ -844,15 +871,14 @@ class _RuntimeSupport(ABC):
             )
         context.new_messages.clear()
 
-    async def _persist_safely(self, context: RunContext) -> None:
+    async def _persist_safely(
+        self, context: RunContext, lease: RedisRunLease | None = None
+    ) -> None:
         if not context.new_messages:
             return
         try:
             deadline = asyncio.get_running_loop().time() + 1.0
-            await self._persist_pending_messages(
-                context,
-                deadline,
-            )
+            await self._persist_pending_messages(context, deadline, lease)
         except Exception:
             pass
 

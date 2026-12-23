@@ -32,7 +32,7 @@ jobs:
           python -m pytest -q tests/test_performance_regression_gates_v042.py
           tests/test_response_lifecycle.py tests/test_execution_registry.py
           tests/test_model_guard_durability_v05.py tests/test_runtime_safety_v064.py
-          tests/test_result_validation_v070.py
+          tests/test_result_validation_v070.py tests/test_distributed_run_v080.py
       - name: Compare offline runtime latency with the PR base
         if: github.event_name == 'pull_request' && matrix.python-version == '3.12'
         env:
@@ -44,8 +44,33 @@ jobs:
           cp benchmarks/performance_v042.py "$base/benchmarks/"
           python benchmarks/compare_runtime.py "$base"
       - run: ruff check moduagent tests benchmarks examples
-      - run: ruff format --check moduagent tests benchmarks examples
+      - run: ruff format --check --diff moduagent tests benchmarks examples
       - run: pytest -q
+
+  redis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 2s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -e '.[integration]'
+      - name: Test Redis persistence and competing Python workers
+        env:
+          REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
+        run: >-
+          python -m pytest -q -rs tests/integration/test_live_persistence.py
+          tests/integration/test_live_run_lease.py
 
   package:
     runs-on: ubuntu-latest

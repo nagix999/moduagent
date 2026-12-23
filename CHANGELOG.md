@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.8.0
+
+- Add optional Redis run leases for competing workers. Set
+  `RedisCheckpointStore(..., lease_ttl_seconds=30)` on every worker sharing
+  the same checkpoint namespace. The default remains disabled.
+- Check the owner atomically when saving, migrating or deleting checkpoints
+  and when appending history through the same Redis client. A failed renewal
+  stops work and reports `run_lease_lost`.
+- Check ownership before each tool attempt. The injected
+  `ToolExecutionContext.idempotency_key` stays stable across retries within a
+  logical tool call. External APIs must enforce deduplication themselves.
+
 ## 0.7.0
 
 - Add opt-in `ToolCalledExactlyOnce` requirements and versioned `ResultValidator`

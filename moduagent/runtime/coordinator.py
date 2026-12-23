@@ -5,11 +5,13 @@ import copy
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 from moduagent._descriptors import engine_configuration_fingerprint
 from moduagent.errors import (
     CheckpointNotFoundError,
+    RunLeaseLostError,
     ConfigurationError,
     PersistenceError,
     StateMigrationError,
@@ -18,7 +20,12 @@ from moduagent.execution.base import EngineContext, EngineOutcome
 from moduagent.messages import FinishReason, Message
 from moduagent.models import ModelCapabilities
 from moduagent.output.replay import replay_fields
-from moduagent.persistence import RunCheckpoint, RunSnapshot
+from moduagent.persistence import (
+    CheckpointStore,
+    RedisCheckpointStore,
+    RunCheckpoint,
+    RunSnapshot,
+)
 from moduagent.runtime._delegation import (
     bind_delegation,
     group_deadline,
@@ -82,10 +89,14 @@ class AgentRuntime(_RuntimeSupport):
         run_id: str,
         admission_error: Exception | None,
         run_started_at: float,
+        run_store: CheckpointStore | None,
     ) -> AsyncGenerator[AgentEvent, None]:
         if not isinstance(request, RunRequest):
             raise TypeError("request must be a RunRequest")
         self._validate_engine_descriptor()
+        lease = None
+        if isinstance(run_store, RedisCheckpointStore):
+            lease = run_store._run_lease
         identity = self._agent_identity()
         bindings = getattr(self, "runtime_bindings", None)
         queue_wait = max(0.0, asyncio.get_running_loop().time() - run_started_at)
@@ -118,6 +129,7 @@ class AgentRuntime(_RuntimeSupport):
                     deadline,
                     trusted_identity,
                     identity=identity,
+                    run_store=run_store,
                 )
                 context = checkpoint.to_context()
                 context.request = replace(
@@ -133,6 +145,8 @@ class AgentRuntime(_RuntimeSupport):
             else:
                 history = await self._load_history(request, history_loader, deadline)
                 context = self._new_context(request, run_id, history=history)
+            if lease is not None:
+                context.policy_state["_moduagent_lease_required"] = True
             context.metadata.update(trusted_identity)
             await self._within(
                 deadline,
@@ -176,6 +190,7 @@ class AgentRuntime(_RuntimeSupport):
             deadline,
             event_identity=event_identity,
             fingerprint=identity.fingerprint,
+            run_store=run_store,
         )
         events = services.events.buffer
         lifecycle = RunLifecycle(
@@ -183,7 +198,7 @@ class AgentRuntime(_RuntimeSupport):
             services=services,
             run=context,
             resumed=resumed_snapshot,
-            persist_safely=self._persist_safely,
+            persist_safely=partial(self._persist_safely, lease=lease),
             cleanup_writes_allowed=setup_error is None and resumed_snapshot is None,
         )
 
@@ -255,6 +270,7 @@ class AgentRuntime(_RuntimeSupport):
                 run_id=run_id,
                 deadline=deadline,
                 publish=self._dispatcher.publish_engine_event,
+                lease=lease,
             )
             async with aclosing(driver):
                 async for item in driver:
@@ -275,6 +291,8 @@ class AgentRuntime(_RuntimeSupport):
                 started_at=run_started_at,
             )
             await services.failures.flush(run_id)
+            if lease is not None:
+                lease.check()
             terminal = await self._dispatcher.publish_terminal(
                 AgentEvent(event_type, run_id, {"result": result})
             )
@@ -291,7 +309,13 @@ class AgentRuntime(_RuntimeSupport):
             else:
                 await lifecycle.save_interrupted()
             raise
-        except Exception as exc:
+        except Exception as cause:
+            exc = cause
+            if lease is not None and lease.lost.done():
+                exc = RunLeaseLostError("run lease lost")
+                context.primary_failure = None
+                lifecycle.cleanup_writes_allowed = False
+                services.checkpoints.invalidate()
             details = classify_exception(exc)
             if details.category == "result_validation":
                 context.metadata["_moduagent_resume_safety"] = "not_resumable"
@@ -302,6 +326,12 @@ class AgentRuntime(_RuntimeSupport):
             )
             normalize_skill_resource_messages(context)
             await lifecycle.save_interrupted()
+            if lease is not None and lease.lost.done():
+                # Failure during best-effort cleanup must not advertise resume.
+                exc = RunLeaseLostError("run lease lost")
+                details = classify_exception(exc)
+                services.checkpoints.invalidate()
+                diagnostic = {}
             result = self._result(
                 context,
                 details.reason,
@@ -319,10 +349,11 @@ class AgentRuntime(_RuntimeSupport):
                 context,
                 started_at=run_started_at,
             )
-            for pending in events.drain_events():
-                yield pending
-            for pending in events.drain_after_events():
-                yield pending
+            if not isinstance(exc, RunLeaseLostError):
+                for pending in events.drain_events():
+                    yield pending
+                for pending in events.drain_after_events():
+                    yield pending
             await services.failures.flush(run_id)
             terminal = await self._dispatcher.publish_terminal(
                 AgentEvent(EventType.RUN_FAILED, run_id, {"result": result})
@@ -372,8 +403,9 @@ class AgentRuntime(_RuntimeSupport):
         trusted_identity: Mapping[str, str],
         *,
         identity: AgentIdentity | None = None,
+        run_store: CheckpointStore | None = None,
     ) -> tuple[RunSnapshot, RunCheckpoint]:
-        store = self.checkpoint_store
+        store = self.checkpoint_store if run_store is None else run_store
         if store is None:
             raise RuntimeError("checkpoint_store is required to resume a run")
         run_id = request.resume_run_id
@@ -413,6 +445,10 @@ class AgentRuntime(_RuntimeSupport):
                 "checkpoint session_id does not match the request"
             )
         validate_resume_scope(snapshot, trusted_identity)
+        if checkpoint.policy_state.get("_moduagent_lease_required") and (
+            not isinstance(store, RedisCheckpointStore) or store._run_lease is None
+        ):
+            raise StateMigrationError("checkpoint requires a Redis run lease")
         if snapshot.engine.engine_id != self.engine.engine_id:
             raise StateMigrationError(
                 "checkpoint engine does not match the configured engine"
@@ -457,10 +493,10 @@ class AgentRuntime(_RuntimeSupport):
         await lifecycle.services.persistence.persist_messages(context.run)
         if failed or self._retain_terminal_checkpoint(context.run):
             await lifecycle.checkpoint_safely()
-        elif self.checkpoint_store is not None:
+        elif (store := lifecycle.services.checkpoints.store) is not None:
             await self._persistence_within(
                 deadline,
-                lambda: self.checkpoint_store.delete(context.run.run_id),
+                lambda: store.delete(context.run.run_id),
                 operation="checkpoint",
             )
 

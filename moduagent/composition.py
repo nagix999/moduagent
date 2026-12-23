@@ -53,6 +53,7 @@ from moduagent.persistence import (
     CheckpointStore,
     ConversationStore,
     InMemoryConversationStore,
+    RedisCheckpointStore,
 )
 from moduagent.runtime.coordinator import RunCoordinator
 from moduagent.skills import (
@@ -572,6 +573,11 @@ def compose_agent(
                 None
                 if checkpoint_store is None
                 else _qualified_type_name(checkpoint_store)
+            ),
+            **(
+                {"lease_ttl_seconds": checkpoint_store.lease_ttl_seconds}
+                if isinstance(checkpoint_store, RedisCheckpointStore)
+                else {}
             ),
             "conversation_memory_policy": _memory_policy_spec(memory_policy),
         },

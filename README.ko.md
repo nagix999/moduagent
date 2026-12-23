@@ -11,7 +11,7 @@ ModuAgent는 자체 모델 엔드포인트와 Python 함수를 바탕으로 AI �
 계획-실행(Plan-and-Execute), 체크포인트 복구, 스킬, 관측성 기능을 추가할 수
 있습니다.
 
-> 현재 버전: **0.7.0** · 상태: **Alpha** · Python **3.10+** · **MIT License**
+> 현재 버전: **0.8.0** · 상태: **Alpha** · Python **3.10+** · **MIT License**
 
 ModuAgent를 처음 사용한다면 아래의 짧은 다섯 단계를 따라갑니다. 이 단계는
 안정된 Quick API를 사용하며, 고급 조합에는 명시적인 구성 요소 API를 그대로
@@ -54,7 +54,9 @@ Agent ──► Execution profile ──► Model
 - [업무 결과 검증](docs/core-api.md#업무-결과-검증)을 설정하면 필수 도구 호출과
   업무 기록을 확인한 뒤 답변을 공개합니다.
 - 대화 저장소는 기록을 보관하고, 메모리 정책은 모델에 전달할 범위를 선택합니다.
-- 체크포인트 저장소는 중단된 실행을 저장하여 안전하게 복구할 수 있게 합니다.
+- 체크포인트 저장소에서 중단된 실행을 복구할 수 있습니다.
+  여러 워커가 Redis를 공유하면 [실행권 관리](docs/operations.md#여러-워커의-실행권-관리)를
+  활성화해 같은 실행을 동시에 재개하는 문제를 방지할 수 있습니다.
 - `AgentDefinition`은 배포 의미를 고정하고 `RuntimeBindings`는 교체 가능한
   엔드포인트, 저장소, 자격 증명, telemetry를 보관합니다.
 - 위임 조정기는 자식 모델 호출 전에 lineage, topology, deadline, 전체 예산,
@@ -84,10 +86,10 @@ ModuAgent에는 Python 3.10 이상이 필요합니다. 접근 가능한 모델 �
 패키지를 설치합니다.
 
 ```bash
-python -m pip install "moduagent==0.7.0"
+python -m pip install "moduagent==0.8.0"
 ```
 
-패키지 인덱스에 아직 `0.7.0`가 없고 이미 0.7 소스를 체크아웃했다면 저장소
+패키지 인덱스에 아직 `0.8.0`가 없고 이미 0.8 소스를 체크아웃했다면 저장소
 루트에서 설치합니다.
 
 ```bash

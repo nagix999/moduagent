@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol, runtime_checkable
 
 from moduagent.messages import Message, Usage
+from moduagent.persistence._lease import RedisRunLease, lease_key, mutate_checkpoint
 from moduagent.persistence._sync import call_maybe_async
 from moduagent.persistence.migration import (
     StateMigrationError,
@@ -996,14 +997,53 @@ class RedisCheckpointStore:
         *,
         key_prefix: str = "moduagent:checkpoint:",
         ttl_seconds: int | None = None,
+        lease_ttl_seconds: int | None = None,
     ) -> None:
         _validate_ttl(ttl_seconds)
+        if lease_ttl_seconds is not None:
+            if type(lease_ttl_seconds) is not int or lease_ttl_seconds < 1:
+                raise ValueError("lease_ttl_seconds must be a positive integer")
+            if not callable(getattr(client, "eval", None)):
+                raise TypeError("Redis run leases require eval()")
         for method in ("get", "set", "delete"):
             if not callable(getattr(client, method, None)):
                 raise TypeError(f"Redis client must provide {method}()")
         self._client = client
         self._key_prefix = key_prefix
         self._ttl_seconds = ttl_seconds
+        self._lease_ttl_seconds = lease_ttl_seconds
+        self._run_lease: RedisRunLease | None = None
+
+    @property
+    def lease_ttl_seconds(self) -> int | None:
+        return self._lease_ttl_seconds
+
+    def _for_run(self, run_id: str) -> RedisCheckpointStore:
+        """Bind a private store view without changing the shared adapter."""
+        if self.lease_ttl_seconds is None:
+            return self
+        _validate_identifier(run_id, "run_id")
+        bound = copy.copy(self)
+        bound._run_lease = RedisRunLease(
+            self._client, lease_key(self._key_prefix, run_id), self.lease_ttl_seconds
+        )
+        return bound
+
+    async def _write(
+        self, run_id: str, key: str, payload: str, *, migrate: bool = False
+    ) -> None:
+        if self.lease_ttl_seconds is None:
+            await _redis_set(self._client, key, payload, self._ttl_seconds)
+            return
+        await mutate_checkpoint(
+            self._client,
+            lease_key(self._key_prefix, run_id),
+            self._run_lease,
+            "migrate" if migrate else "save",
+            (key,),
+            self._ttl_seconds,
+            payload,
+        )
 
     async def load(self, run_id: str) -> RunCheckpoint | None:
         snapshot = await self.load_snapshot(run_id)
@@ -1026,11 +1066,8 @@ class RedisCheckpointStore:
 
     async def _write_and_verify_v5(self, snapshot: RunSnapshot) -> RunSnapshot:
         encoded = snapshot.to_json()
-        await _redis_set(
-            self._client,
-            self._v5_key(snapshot.run_id),
-            encoded,
-            self._ttl_seconds,
+        await self._write(
+            snapshot.run_id, self._v5_key(snapshot.run_id), encoded, migrate=True
         )
         verified_payload = await _call(
             self._client.get,
@@ -1054,11 +1091,8 @@ class RedisCheckpointStore:
     async def save_snapshot(self, snapshot: RunSnapshot) -> None:
         if not isinstance(snapshot, RunSnapshot):
             raise TypeError("snapshot must be a RunSnapshot")
-        await _redis_set(
-            self._client,
-            self._v5_key(snapshot.run_id),
-            snapshot.to_json(),
-            self._ttl_seconds,
+        await self._write(
+            snapshot.run_id, self._v5_key(snapshot.run_id), snapshot.to_json()
         )
 
     async def save_legacy_payload(
@@ -1072,12 +1106,7 @@ class RedisCheckpointStore:
         if str(value.get("run_id", "")) != run_id:
             raise ValueError("run_id does not match legacy checkpoint payload")
         migrate_checkpoint_payload(value)
-        await _redis_set(
-            self._client,
-            self._legacy_key(run_id),
-            encoded,
-            self._ttl_seconds,
-        )
+        await self._write(run_id, self._legacy_key(run_id), encoded)
 
     async def load_legacy_payload(self, run_id: str) -> str | None:
         _validate_identifier(run_id, "run_id")
@@ -1090,6 +1119,15 @@ class RedisCheckpointStore:
 
     async def delete(self, run_id: str) -> None:
         _validate_identifier(run_id, "run_id")
+        if self.lease_ttl_seconds is not None:
+            await mutate_checkpoint(
+                self._client,
+                lease_key(self._key_prefix, run_id),
+                self._run_lease,
+                "delete",
+                (self._v5_key(run_id), self._v4_key(run_id), self._legacy_key(run_id)),
+            )
+            return
         await _call(self._client.delete, self._v5_key(run_id))
         await _call(self._client.delete, self._v4_key(run_id))
         await _call(self._client.delete, self._legacy_key(run_id))
