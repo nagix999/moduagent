@@ -687,8 +687,8 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                 services.output_schema(context),
                 feedback=regeneration_feedback(exc),
             )
-        if context.structured_output:
-            response = public_response(response, output)
+        if context.structured_output or context.public_encoder is not None:
+            response = public_response(response, output, context.public_encoder)
         content = response.message.content
         has_calls = bool(response.tool_calls or response.message.tool_calls)
         if message is not None and not has_calls:

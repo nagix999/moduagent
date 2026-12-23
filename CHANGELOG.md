@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.11.1
+
+- Publish decoded values consistently in streams and history, including inherited
+  Pydantic codecs. Custom codecs can implement `encode_public(output) -> str`.
+- Close verified rejections and expirations without writing provisional history.
+- Isolate nested user context across batch items and the caller.
+
 ## 0.11.0
 
 - Add `Agent.run_many()` for ordered, bounded concurrent execution in separate

@@ -53,8 +53,10 @@ def decode_replay(
     context: EngineContext, services: ExecutionServices, response: ModelResponse
 ) -> Any:
     output = services.decode_output(context, response)
-    if context.structured_output:
-        verify_structured_replay(output, response.message.content)
+    if context.structured_output or context.public_encoder is not None:
+        verify_structured_replay(
+            output, response.message.content, context.public_encoder
+        )
     return output
 
 

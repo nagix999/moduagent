@@ -34,7 +34,7 @@ from moduagent.messages import MessageRole
 from moduagent.models import ModelClient
 from moduagent.observability import DiagnosticSink, EventSink
 from moduagent.output import OutputCodec, PydanticOutputCodec
-from moduagent.output.replay import verify_structured_replay
+from moduagent.output.replay import public_encoder, verify_structured_replay
 from moduagent.output.validation import (
     ExecutionPolicy,
     ResultValidator,
@@ -790,8 +790,9 @@ class Agent:
                     if isinstance(markers.response, Mapping)
                     else self.runtime.output_codec.decode(markers.response)
                 )
-                if type(self.runtime.output_codec) is PydanticOutputCodec:
-                    verify_structured_replay(output, markers.response)
+                encoder = public_encoder(self.runtime.output_codec)
+                if encoder is not None:
+                    verify_structured_replay(output, markers.response, encoder)
             except Exception as exc:
                 raise DelegationFailure(
                     "delegation_reconciliation_output_invalid"

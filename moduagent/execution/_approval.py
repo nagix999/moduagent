@@ -8,7 +8,12 @@ import time
 import uuid
 from typing import Any
 
-from moduagent.approvals import ApprovalError, ApprovalPolicy, ApprovalRequest
+from moduagent.approvals import (
+    ApprovalError,
+    ApprovalPolicy,
+    ApprovalRequest,
+    TerminalApprovalError,
+)
 from moduagent.execution.base import EngineContext, EngineEmission, EngineOutcome
 from moduagent.messages import FinishReason, ToolCall
 
@@ -91,8 +96,11 @@ def _verify(
 ) -> None:
     if ticket["binding"] != _binding(context, ticket["id"], calls, ticket["expires"]):
         raise ApprovalError("approval_mismatch")
+
+
+def _check_expiry(ticket: dict[str, Any]) -> None:
     if time.time() >= ticket["expires"]:
-        raise ApprovalError("approval_expired")
+        raise TerminalApprovalError("approval_expired")
 
 
 async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
@@ -118,12 +126,15 @@ async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
     ):
         raise ApprovalError("approval_mismatch")
     _verify(context, ticket, request.calls)
+    if request.status not in ("pending", "approved", "rejected", "expired"):
+        raise ApprovalError("approval_conflict")
+    _check_expiry(ticket)
+    if request.status == "expired":
+        raise TerminalApprovalError("approval_expired")
     if request.status == "pending":
         return ()
     if request.status == "rejected":
-        raise ApprovalError("approval_rejected")
-    if request.status != "approved":
-        raise ApprovalError("approval_conflict")
+        raise TerminalApprovalError("approval_rejected")
     return request.calls
 
 
@@ -138,6 +149,7 @@ async def consume_approval(context: EngineContext, calls: tuple[ToolCall, ...]) 
             raise ApprovalError("approval_missing")
         return
     _verify(context, ticket, calls)
+    _check_expiry(ticket)
     # A crash following the claim cannot be interpreted as permission to retry.
     run.metadata["_moduagent_resume_safety"] = "manual_required"
     try:
