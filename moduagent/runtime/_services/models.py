@@ -22,6 +22,7 @@ from moduagent.models import (
     classify_model_error,
     validate_request_capabilities,
 )
+from moduagent.output.validation import ResultRejectedError, ValidatorExecutionError
 from moduagent.runtime._services.diagnostics import FailureRecorder, current_step_id
 from moduagent.runtime._services.events import ServiceEvents
 from moduagent.runtime._services.persistence import PersistenceService
@@ -143,6 +144,9 @@ class ModelService:
 
         context.run.status = RunStatus.WAITING_FOR_MODEL
         for attempt in range(1, context.config.retry.max_attempts + 1):
+            policy = context.result_contract.policy
+            if policy is not None:
+                await policy.check(context.run, "before_model", request, phase, attempt)
             guard_snapshot = await self._before_model_attempt(
                 context,
                 phase=phase,
@@ -177,7 +181,13 @@ class ModelService:
                         emitted_output = emitted_output or bool(chunk.delta)
                         if chunk.response is not None:
                             response = chunk.response
-                        if chunk.delta and delta_event_type is not None:
+                        # An after-model policy must see the complete response
+                        # before any intermediate text reaches event consumers.
+                        if (
+                            chunk.delta
+                            and delta_event_type is not None
+                            and (policy is None or policy.after_model is None)
+                        ):
                             await self.events.defer_event(
                                 context,
                                 AgentEvent(
@@ -207,6 +217,10 @@ class ModelService:
                         )
                 context.run.usage = context.run.usage + response.usage
                 _require_complete_model_response(response)
+                if policy is not None:
+                    await policy.check(
+                        context.run, "after_model", response, phase, attempt
+                    )
                 context.run.status = RunStatus.RUNNING
                 await self._queue_model_completed(
                     context,
@@ -227,7 +241,11 @@ class ModelService:
                 if not streaming:
                     yield ModelChunk(response=response)
                 return
-            except asyncio.CancelledError:
+            except (
+                asyncio.CancelledError,
+                ResultRejectedError,
+                ValidatorExecutionError,
+            ):
                 self.progress.abandon(context)
                 raise
             except Exception as exc:

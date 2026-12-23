@@ -5,7 +5,7 @@
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.8.2
+python -m pip install moduagent==0.9.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -340,7 +340,8 @@ def inventory_agent(model, confirmed_count: int):
   `run_id`, `session_id`, `input`, 성공한 도구 이름 목록인 `successful_tools`를
   제공합니다. 공개 trace를 꺼도 동작합니다. 실제 조회값은 애플리케이션이 실행별로
   보관한 근거와 비교하세요. 여러 요청이 하나의 전역 변수를 공유하면 안 됩니다.
-- 동기 함수와 비동기 함수 모두 등록 순서대로 실행하며 `True`만 통과합니다.
+- 동기 함수와 비동기 함수 모두 등록 순서대로 실행합니다.
+  `True` 또는 `ValidationResult(passed=True)`를 반환하면 통과합니다.
   전체 실행 제한 시간을 적용합니다. 동기 함수는 시간 초과 후에도 스레드에서
   계속 실행될 수 있으므로 검증 과정에서 외부 상태를 변경하지 마세요.
 - 검증 규칙이나 판단 기준이 바뀌면 `version`을 변경하세요. 함수 본문이나
@@ -351,17 +352,61 @@ def inventory_agent(model, confirmed_count: int):
 | `error_summary["code"]` | 실패 원인 |
 | --- | --- |
 | `tool_requirement_failed` | 필수 도구 호출 누락, 실패 또는 중복 |
-| `result_rejected` | 검증 함수가 `False`를 반환 |
-| `validator_error` | 검증 함수가 예외를 발생시키거나 불리언 이외의 값을 반환 |
+| `result_rejected` | 검증 함수가 `False` 또는 거절 결정을 반환하고 추가 실행이 없거나 한도에 도달함 |
+| `validator_error` | 검증 함수에서 예외가 발생하거나 지원하지 않는 결정을 반환함 |
 
 검증에 실패하면 공개 스트림과 대화 기록에 답변을 남기지 않고 `RUN_FAILED`로
 종료합니다. 입력과 내부 진단 기록은 남을 수 있습니다. 이미 수행한 도구의 변경은
 자동으로 취소되지 않습니다. [복구 지침](operations.md)에 따라 처리하세요.
-사용자 정의 실행 엔진은 이 검증 시점을 보장할 수 없어 검증 설정을 지정하면
-구성 단계에서 거절합니다.
-
 전체 예시는 [WAF 분석](../examples/triage_waf_logs.py)과
 [RAG 인덱스 관리](../examples/14_rag_index_manager/agent.py)에서 확인할 수 있습니다.
+
+## 실행 정책
+
+`Agent.create(execution_policy=...)`와 `Agent(..., execution_policy=...)`에
+`ExecutionPolicy(name="orders", version="1", ...)`를 전달합니다.
+업무 데이터와 판정 기준은 애플리케이션이 관리합니다.
+[외부 서비스 없이 실행하는 예제](../examples/execution_policy.py)를 참고하세요.
+
+각 함수는 아래 입력의 복사본과 `PolicyContext`를 받습니다.
+컨텍스트에는 `run_id`, `session_id`, `stage`, `phase`, `attempt`가 있습니다.
+도구 검사는 묶음 단위로 한 번 실행하므로 `attempt`가 1입니다.
+
+| 함수 | 입력 | 검사 시점 |
+| --- | --- | --- |
+| `before_model` | `ModelRequest` | 공통 모델 호출 경로의 매 시도 전 |
+| `after_model` | `ModelResponse` | 완성된 응답을 엔진이 사용하기 전 |
+| `before_tools` | 도구 호출 목록 | 묶음을 실행하기 전 |
+| `after_tools` | 도구 결과 목록 | 묶음 실행 후 후속 처리 전 |
+
+네 함수는 불리언 또는 `ValidationResult`로 통과, 중단, 수동 검토를 선택합니다.
+실패 시 검사를 건너뛰지 않습니다. `ResultValidator`에서는 최종 답변을 다시 만들거나
+계획을 수정하도록 요청할 수도 있습니다.
+
+| `ValidationResult.action` | 실행 결과 |
+| --- | --- |
+| `pass` | 다음 검사로 진행합니다. 모든 검사를 통과하면 결과를 공개합니다. |
+| `stop` | 실행을 종료합니다. `False`와 같은 기본 거절 동작입니다. |
+| `review` | 실행을 종료하고 `MANUAL_REVIEW`를 반환합니다. 외부 변경 가능성이 있으면 `RECONCILE`이 우선합니다. 승인 대기 상태를 만들지 않습니다. |
+| `regenerate` | 모델의 최종 답변만 도구 없이 다시 생성합니다. `max_regenerations`의 기본값은 0이며 실행 전체에 적용합니다. |
+| `replan` | Plan의 `allow_replan=True`와 남은 `max_replans` 예산이 필요합니다. 이미 변경 가능성이 있는 도구를 호출했다면 거절합니다. 완료한 단계는 유지합니다. |
+
+추가 작업이 허용되지 않으면 거절로 종료합니다. 모든 시도에는 기존 실행 시간과
+모델 호출 한도가 적용됩니다. 거절된 답변은 공개 스트림과 대화 기록에 남지 않습니다.
+내부 이벤트와 진단은 신뢰할 수 있는 환경에서만 수집하세요.
+
+`ValidationResult(False, code="status_mismatch", action="regenerate", message="입력의 상태를 확인하세요.")`처럼 사용합니다.
+`code`는 오류 요약과 재계획 요청에 전달될 수 있는 공개 식별자입니다.
+`message`는 재생성할 때 모델에 보낼 짧은 지침입니다. 두 필드 모두 비밀값을 담지 마세요.
+최종 거절 시 `error_summary`의 `validation_action`은 요청한 동작이고
+`validation_code`는 제공한 코드입니다. 다음 조치는 `recovery_action`으로 판단하세요.
+정책이나 판정 기준을 변경하면 버전을 올리세요. 설정이 달라진 실행은 재개할 수 없습니다.
+
+사용자 정의 엔진은 검사를 적용하려면 `outcome_only = True`를 선언하고
+`EngineOutcome` 하나만 반환해야 합니다. 이 모드에서는 엔진의 직접 이벤트 발행,
+메시지 저장, 모델 스트리밍, 체크포인트 저장소, 재생성과 재계획을 지원하지 않습니다.
+결과를 반환하기 전에 런타임이 성공 출력을 검사합니다. 엔진은 신뢰할 수 있는 코드여야 하며
+직접 외부 서비스를 호출하면 공통 경로의 검사가 적용되지 않습니다.
 
 ### 구조화된 결과의 저장과 재개
 

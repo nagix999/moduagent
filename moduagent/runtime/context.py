@@ -344,6 +344,11 @@ class RunContext:
     budget_ledger: Any | None = field(default=None, repr=False, compare=False)
     budget_lease: Any | None = field(default=None, repr=False, compare=False)
 
+    # Hook failures are ephemeral, including when a planner catches an error.
+    policy_failure: Exception | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
     def add_message(self, message: Message, *, persist: bool = True) -> None:
         self.messages.append(message)
         if persist and message.role is not MessageRole.SYSTEM:

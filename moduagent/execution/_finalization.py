@@ -19,6 +19,12 @@ from moduagent.output.replay import (
     restore_response,
     verify_structured_replay,
 )
+from moduagent.output.validation import ResultRejectedError
+
+
+def regeneration_feedback(error: ResultRejectedError) -> str:
+    guidance = error.decision.message or error.decision.code
+    return "\nRegenerate the final answer. " + guidance
 
 
 def record_answer(context: EngineContext, response: ModelResponse) -> None:
@@ -69,10 +75,11 @@ async def finalize_staged(
     services: ExecutionServices,
     *,
     previous: FinalAnswer,
-    prepare: Callable[[], Awaitable[ModelRequest]],
+    prepare: Callable[[str], Awaitable[ModelRequest]],
     save: SaveAnswer,
+    feedback: str = "",
 ) -> Any:
-    """Generate once, make durable, then allow at most one public emission.
+    """Validate, make durable, then allow at most one public emission.
 
     Each save updates engine state *before* requesting the checkpoint. A failed
     write can therefore be retried by the coordinator's interruption handler.
@@ -83,8 +90,15 @@ async def finalize_staged(
     if answer.content is None:
         context.result_contract.require_tools(context.run.policy_state)
         await save(DurableBoundary.FINALIZATION_STARTED, answer)
-        request = await prepare()
-        result = await services.finalize(context, request, phase="finalize")
+        while True:
+            request = await prepare(feedback)
+            try:
+                result = await services.finalize(context, request, phase="finalize")
+                break
+            except ResultRejectedError as exc:
+                if not context.result_contract.regenerate(context.run, exc):
+                    raise
+                feedback = regeneration_feedback(exc)
         record_answer(context, result.response)
         answer = FinalAnswer(result.content)
         await save(DurableBoundary.FINALIZATION_RESPONSE, answer)

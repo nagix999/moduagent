@@ -232,6 +232,9 @@ class ToolService:
             raise ToolInvocationError("Tool executor must provide a batch operation")
         if len({call.id for call in calls}) != len(calls):
             raise ToolInvocationError("duplicate tool call IDs in one batch")
+        policy = context.result_contract.policy
+        if policy is not None:
+            await policy.check(context.run, "before_tools", calls, "act")
         tool_context = self._execution_context(context, calls)
         capabilities = context.model_capabilities
         parallel = bool(
@@ -310,6 +313,8 @@ class ToolService:
             await self._queue_tool_execution_failure(context, calls)
             raise error
         outcome = self._apply_skill_resource_limits(context, outcome)
+        if policy is not None:
+            await policy.check(context.run, "after_tools", outcome.results, "act")
         context.result_contract.after_batch(context.run, outcome)
         safe_views = {view.call_id: view for view in outcome.sanitized_failure_views}
         internal_failures = {failure.call_id: failure for failure in outcome.failures}

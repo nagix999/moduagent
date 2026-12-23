@@ -14,6 +14,7 @@ from moduagent.execution._finalization import (
     decode_replay,
     finalize_staged,
     record_answer,
+    regeneration_feedback,
     replay_answer,
 )
 from moduagent.execution._model_turn import ModelTurn, model_turn, validated_deltas
@@ -32,6 +33,7 @@ from moduagent.execution.base import (
 from moduagent.messages import FinishReason, Message
 from moduagent.models import ModelRequest, ModelResponse
 from moduagent.output.replay import public_response
+from moduagent.output.validation import ResultRejectedError, ValidatorExecutionError
 from moduagent.runtime.context import RunContext
 from moduagent.runtime.events import AgentEvent, EventType, EventVisibility
 from moduagent.tools import ToolError, ToolErrorType, ToolResult
@@ -525,7 +527,11 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                     allowed_tools=None,
                     repair_constraint=None,
                 )
-            except asyncio.CancelledError:
+            except (
+                asyncio.CancelledError,
+                ResultRejectedError,
+                ValidatorExecutionError,
+            ):
                 raise
             except Exception as exc:
                 error_message = (
@@ -643,7 +649,20 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
         # the draft ephemeral, even when interruption cleanup saves the input.
         response = turn.response
         output = services.decode_output(context, response)
-        await context.result_contract.validate(context.run, output)
+        try:
+            await context.result_contract.validate(context.run, output)
+        except ResultRejectedError as exc:
+            if message is not None and context.run.messages[-1] is message:
+                context.run.messages.pop()
+            if not context.result_contract.regenerate(context.run, exc):
+                raise
+            return await self._finalize(
+                context,
+                state,
+                services,
+                services.output_schema(context),
+                feedback=regeneration_feedback(exc),
+            )
         if context.structured_output:
             response = public_response(response, output)
         content = response.message.content
@@ -752,6 +771,8 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
         state: StandardEngineState,
         services: ExecutionServices,
         output_schema: Mapping[str, Any] | None,
+        *,
+        feedback: str = "",
     ) -> EngineEmission:
         state.phase = StandardExecutionPhase.FINALIZE
         if context.run.metadata.get(
@@ -761,11 +782,11 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
         ):
             context.run.metadata["_moduagent_resume_safety"] = "resumable"
 
-        async def prepare() -> ModelRequest:
+        async def prepare(feedback: str) -> ModelRequest:
             request = ModelRequest(
                 messages=(
                     *context.run.messages,
-                    Message.user(_FINALIZATION_PROMPT),
+                    Message.user(_FINALIZATION_PROMPT + feedback),
                 ),
                 tools=(),
                 output_schema=output_schema,
@@ -803,6 +824,7 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             ),
             prepare=prepare,
             save=save,
+            feedback=feedback,
         )
         return EngineEmission(
             outcome=EngineOutcome(FinishReason.COMPLETED, output=output)

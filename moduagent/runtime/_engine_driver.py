@@ -22,6 +22,7 @@ async def drive_engine(
     deadline: float,
     publish: Callable[[AgentEvent], Awaitable[AgentEvent]],
     lease: RedisRunLease | None = None,
+    outcome_only: bool = False,
 ) -> AsyncGenerator[AgentEvent | EngineOutcome, None]:
     """Publish ordered events, then return exactly one validated outcome.
 
@@ -83,6 +84,10 @@ async def drive_engine(
             if emission.event is None:
                 outcome = emission.outcome
             else:
+                if outcome_only:
+                    raise ExecutionInvariantError(
+                        "outcome-only engines cannot emit events"
+                    )
                 if emission.event.type in TERMINAL_EVENT_TYPES:
                     raise ExecutionInvariantError(
                         "terminal events are owned by RunCoordinator"

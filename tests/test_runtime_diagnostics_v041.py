@@ -34,7 +34,7 @@ from moduagent.runtime.context import RunContext
 
 
 def test_run_context_appends_diagnostic_fields_after_040_positional_fields() -> None:
-    field_names = tuple(item.name for item in fields(RunContext))
+    field_names = tuple(item.name for item in fields(RunContext) if item.init)
 
     diagnostic_start = field_names.index("created_at")
     assert field_names[diagnostic_start : diagnostic_start + 4] == (

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.9.0
+
+- Add versioned execution policies for model attempts and tool batches.
+  Applications supply the checks and keep ownership of business records.
+- Accept typed validation decisions alongside existing boolean validators.
+  Allow bounded tool-free regeneration and opt-in Plan revisions. Preserve
+  the need to reconcile potentially effectful calls before further action.
+- Let trusted custom engines opt into terminal result validation with a single
+  outcome and no early publication, message writes or checkpoint store.
+- Include the runtime and recovery changes from 0.8.1 and 0.8.2 below.
+
 ## 0.8.2
 
 - Stop suggesting resume for exhausted generations and terminal policies.
