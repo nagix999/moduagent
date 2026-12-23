@@ -179,6 +179,7 @@ class ToolSpec:
     # Appended in 0.6.0. ``None`` means the custom/legacy Tool did not provide
     # an auditable side-effect classification.
     side_effect_level: str | None = None
+    uncertain_outcome: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -193,6 +194,12 @@ class ToolSpec:
                 "timeout_retry_safe": self.safety_profile.timeout_retry_safe,
             },
             "side_effect_level": self.side_effect_level,
+            # Preserve old approval fingerprints for the safe default.
+            **(
+                {"uncertain_outcome": "continue"}
+                if self.uncertain_outcome == "continue"
+                else {}
+            ),
         }
 
 
@@ -1128,6 +1135,7 @@ def _tool_spec(tool: Tool) -> ToolSpec:
         schema_fingerprint=fingerprint(_plain(schema.to_dict())),
         safety_profile=resolve_tool_safety_profile(tool),
         side_effect_level=getattr(tool, "side_effect_level", None),
+        uncertain_outcome=getattr(tool, "uncertain_outcome", None),
     )
 
 

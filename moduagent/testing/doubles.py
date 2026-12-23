@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from moduagent.messages import Message, ToolCall
 from moduagent.models import ModelCapabilities, ModelChunk, ModelRequest, ModelResponse
 from moduagent.runtime.events import AgentEvent, EventType
-from moduagent.tools.function import FunctionTool
+from moduagent.tools.function import FunctionTool, UncertainOutcome
 
 
 class _Script:
@@ -91,6 +91,7 @@ class ScriptedTool(FunctionTool):
         *steps: Any,
         input_model: type[BaseModel] = _EmptyInput,
         side_effect_level: str = "none",
+        uncertain_outcome: UncertainOutcome | None = None,
     ) -> None:
         self._script = _Script(steps)
 
@@ -103,6 +104,7 @@ class ScriptedTool(FunctionTool):
             description="Offline scripted tool",
             input_model=input_model,
             side_effect_level=side_effect_level,
+            uncertain_outcome=uncertain_outcome,
         )
 
     @property

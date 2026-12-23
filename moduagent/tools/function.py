@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable, Mapping
-from typing import Any, TypeVar, get_type_hints, overload
+from typing import Any, Literal, TypeVar, get_type_hints, overload
 
 from pydantic import BaseModel, ConfigDict, create_model
 
@@ -21,6 +21,7 @@ from moduagent.tools.failure import (
 from moduagent.tools.scheduler import SyncToolScheduler
 
 
+UncertainOutcome = Literal["require_reconciliation", "continue"]
 Function = Callable[..., Any]
 F = TypeVar("F", bound=Function)
 
@@ -52,6 +53,7 @@ class FunctionTool:
         ) = None,
         sync_scheduler: SyncToolScheduler | None = None,
         side_effect_level: str | None = None,
+        uncertain_outcome: UncertainOutcome | None = None,
     ) -> None:
         if input_model is not None and args_schema is not None:
             raise ValueError("use either input_model or args_schema, not both")
@@ -99,6 +101,16 @@ class FunctionTool:
         self.timeout_seconds = timeout_seconds
         self.max_result_bytes = max_result_bytes
         self.side_effect_level = normalize_tool_side_effect_level(side_effect_level)
+        if uncertain_outcome is not None and (
+            self.side_effect_level != "write"
+            or uncertain_outcome not in ("require_reconciliation", "continue")
+        ):
+            raise ValueError("uncertain_outcome requires a valid write policy")
+        self._uncertain_outcome = (
+            uncertain_outcome or "require_reconciliation"
+            if self.side_effect_level == "write"
+            else None
+        )
         resolved_safety_profile = safety_profile or ToolSafetyProfile(
             same_call_retry_safe=idempotent,
             changed_argument_repair_safe=repair_safe,
@@ -190,6 +202,10 @@ class FunctionTool:
         )
 
     @property
+    def uncertain_outcome(self) -> UncertainOutcome | None:
+        return self._uncertain_outcome
+
+    @property
     def schema(self) -> ToolSchema:
         return self._schema
 
@@ -254,6 +270,7 @@ def function_tool(
     ) = None,
     sync_scheduler: SyncToolScheduler | None = None,
     side_effect_level: str | None = None,
+    uncertain_outcome: UncertainOutcome | None = None,
 ) -> Callable[[F], FunctionTool]: ...
 
 
@@ -277,6 +294,7 @@ def function_tool(
     ) = None,
     sync_scheduler: SyncToolScheduler | None = None,
     side_effect_level: str | None = None,
+    uncertain_outcome: UncertainOutcome | None = None,
 ) -> FunctionTool | Callable[[F], FunctionTool]:
     """Create a FunctionTool, usable both directly and as a decorator."""
 
@@ -297,6 +315,7 @@ def function_tool(
             failure_classifier=failure_classifier,
             sync_scheduler=sync_scheduler,
             side_effect_level=side_effect_level,
+            uncertain_outcome=uncertain_outcome,
         )
 
     if function is None:

@@ -34,6 +34,7 @@ from moduagent.tools.base import (
     _json_safe,
     _run_sync_in_daemon,
     _serialized_size,
+    require_reconciliation,
 )
 from moduagent.tools.failure import (
     FailureProjector,
@@ -364,7 +365,29 @@ class ToolRuntime:
                 repair_constraint=repair_constraint,
             )
 
-        if not parallel:
+        guarded = {
+            call.id
+            for call in calls
+            if require_reconciliation(self.registry.get(call.name))
+        }
+        if guarded:
+            # A semaphore cannot retract work already sent to another system.
+            # Preserve caller order and stop admitting work on ambiguity.
+            ordered = []
+            blocked = False
+            for call in calls:
+                if blocked:
+                    ordered.append(self._blocked_write(call))
+                    continue
+                item = await run(call)
+                ordered.append(item)
+                blocked = (
+                    call.id in guarded
+                    and not item.result.success
+                    and item.result.attempts > 0
+                )
+            executions = tuple(ordered)
+        elif not parallel:
             executions = tuple([await run(call) for call in calls])
         else:
             semaphore = asyncio.Semaphore(max_parallel)
@@ -439,6 +462,26 @@ class ToolRuntime:
                 "tool repair must change the requested arguments",
             )
         return None
+
+    def _blocked_write(self, call: ToolCall) -> _CallExecution:
+        result = ToolResult.failed(
+            call_id=call.id,
+            tool_name=call.name,
+            error=ToolError(
+                ToolErrorType.EXECUTION_ERROR,
+                "Previous write needs reconciliation.",
+                reason="previous_write_uncertain",
+                recovery=ToolRecoveryAction.FAIL,
+            ),
+        )
+        return _CallExecution(
+            result,
+            self._internal_failure(
+                result,
+                ToolSafetyProfile(),
+                requested_fingerprint=self._arguments_fingerprint(call.arguments),
+            ),
+        )
 
     def _repair_rejection(
         self,

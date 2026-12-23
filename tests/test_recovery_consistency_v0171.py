@@ -21,7 +21,13 @@ def test_failed_revision_never_saves_the_old_step_as_resumable():
         model = ScriptedModel(
             order_plan(), m.ToolCall("1", "save"), RuntimeError("offline")
         )
-        tool = ScriptedTool("save", TimeoutError(), side_effect_level="write")
+        # Exercise revision after an explicitly recoverable tool failure.
+        tool = ScriptedTool(
+            "save",
+            TimeoutError(),
+            side_effect_level="write",
+            uncertain_outcome="continue",
+        )
         agent = m.Agent.create(
             execution="plan",
             model=model,

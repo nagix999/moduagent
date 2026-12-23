@@ -1,11 +1,11 @@
 # ModuAgent Core API
 
-이 문서는 0.17에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
+이 문서는 0.18에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
 
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.17.1
+python -m pip install moduagent==0.18.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -585,7 +585,27 @@ JSON으로 저장하고 다시 검증할 때 값이 달라지는 입력은 승�
 두 번, Plan은 미완료 단계당 한 번과 최종화 한 번을 요구합니다. 이후 모델 실패나 추가 호출까지
 예측할 수는 없습니다.
 
+### 응답이 유실된 쓰기 도구
+
+기본 실행기에서 `side_effect_level="write"`로 선언한 도구가 호출을 시작한 뒤 최종 실패하면
+Standard와 Plan 모두 후속 실행을 멈춥니다. `tool_outcome_unknown`과 `RECONCILE`을 확인하세요.
+도구가 실패해도 외부 변경은 이미 끝났을 수 있습니다. 이때 모델에 다음 요청이나 재계획을 맡기지 않습니다.
+명시적으로 안전하다고 설정한 동일 호출의 내부 재시도에는 기존 규칙과 같은 호출 키를 사용합니다.
+
+이 보호가 적용되는 도구가 있으면 해당 묶음은 병렬 설정과 무관하게 순서대로 실행합니다.
+실패 후 시작하지 않은 호출은 거절로 집계합니다. 묶음이 반환되기 전에 프로세스가 중단되면
+실행 후보 전체를 확인해야 합니다. 입력 검증 단계의 거절은 실행을 시작한 실패와 구분합니다.
+읽기 전용 및 미분류 도구의 기존 동작은 유지됩니다. 사용자 정의 실행기는 이 정책을 직접 구현해야 합니다.
+호스트가 불확실한 결과를 별도로 처리하는 경우에만 쓰기 도구에
+`uncertain_outcome="continue"`를 지정해 이전처럼 진행하세요. 정책 변경 시 기존 승인과의 호환성을 다시 검사합니다.
+
 쓰기 도구는 `context.idempotency_key`를 외부 API나 업무 기록에 연결하세요.
+여러 실행에 걸친 동일 업무는 인증된 애플리케이션이 부여한 고정 ID를 사용해
+`context.operation_key("shop-A:create", order_id)`로 구분할 수 있습니다.
+신뢰된 테넌트가 있으면 키에 반영됩니다. 작업 종류와 접근 범위를 포함한 네임스페이스를 사용하세요.
+같은 인수로 새 업무를 수행할 때는 새 ID가 필요합니다. 모델이 결정한 ID를 신뢰하지 마세요.
+[예제](../examples/write_recovery.py)처럼 호출 키와 업무 키를 연결하고,
+외부 시스템이 중복 방지와 처리 확정을 담당합니다. 키 생성만으로 한 번의 처리가 보장되지는 않습니다.
 실행 결과가 불확실할 때 아래처럼 애플리케이션의 비동기 조회 함수로 처리 여부를 확인합니다.
 
 ```python

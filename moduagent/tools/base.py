@@ -130,6 +130,22 @@ class ToolExecutionContext(Mapping[str, Any]):
         identity = (self.run_id, self._batch_index, self.tool_call_id)
         return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
+    def operation_key(self, namespace: str, operation_id: str) -> str:
+        """Derive an application operation key independent of run and call IDs.
+
+        Use a trusted tenant-specific namespace and a validated business ID.
+        The host must link the call key to this operation in its own ledger.
+        """
+        if not all(
+            isinstance(v, str) and v.strip() for v in (namespace, operation_id)
+        ):
+            raise ValueError("namespace and operation_id must be nonempty strings")
+        identity = self.trusted_identity
+        tenant = identity.tenant_id if identity else None
+        data = ["moduagent.operation.v1", tenant, namespace, operation_id]
+        encoded = json.dumps(data, separators=(",", ":")).encode()
+        return hashlib.sha256(encoded).hexdigest()
+
     def __post_init__(self) -> None:
         if self.attempt < 1:
             raise ValueError("attempt must be at least 1")
@@ -150,6 +166,13 @@ class ToolExecutionContext(Mapping[str, Any]):
 
     def __len__(self) -> int:
         return len(self.user_context)
+
+
+def require_reconciliation(tool: object) -> bool:
+    """Unclassified legacy tools keep their existing recovery policy."""
+    if getattr(tool, "side_effect_level", None) != "write":
+        return False
+    return getattr(tool, "uncertain_outcome", None) != "continue"
 
 
 class ToolErrorType(str, Enum):

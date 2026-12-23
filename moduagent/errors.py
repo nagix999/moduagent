@@ -112,6 +112,10 @@ class ToolInvocationError(ModuAgentError, RuntimeError):
     """A Tool invocation failed at its operational boundary."""
 
 
+class UncertainToolOutcome(ToolInvocationError):
+    """An attempted external change failed to produce a reliable response."""
+
+
 class ToolRecoveryError(ModuAgentError, RuntimeError):
     """A Tool failure could not be recovered within the declared safety policy."""
 

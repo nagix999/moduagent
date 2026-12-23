@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.18.0
+
+- Stop Standard and Plan after an attempted, unsuccessful declared write. Ordered batches retain outcome lookup keys for started writes and reject later calls. Existing same-call retry safety rules still apply.
+- Add `ToolExecutionContext.operation_key(namespace, operation_id)` for host-controlled correlation across runs. The application owns deduplication and reconciliation.
+- **Migration**: review tool classifications. Only set `uncertain_outcome="continue"` if your application already handles this case. The index management example uses its existing stop-on-failure policy to preserve diagnostics. Read-only and unclassified tools keep their previous behavior.
+
 ## 0.17.1
 
 - Preserve a failed Plan revision at interruption and block ambiguous legacy

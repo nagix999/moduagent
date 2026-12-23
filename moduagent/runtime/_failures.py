@@ -32,6 +32,7 @@ from moduagent.errors import (
     StateMigrationError,
     ToolAuthorizationError,
     ToolInvocationError,
+    UncertainToolOutcome,
     ToolRecoveryError,
     ToolValidationError,
 )
@@ -251,6 +252,8 @@ _EXCEPTION_KINDS = (
 
 
 def classify_exception(error: Exception) -> ExceptionDetails:
+    if isinstance(error, UncertainToolOutcome):
+        return ExceptionDetails("recovery", "tool_outcome_unknown", "tool", "invoke")
     if isinstance(error, UnsafeResume):
         return ExceptionDetails(
             "recovery", "checkpoint_resume_blocked", "persistence", "resume"
