@@ -754,9 +754,10 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
         output_schema: Mapping[str, Any] | None,
     ) -> EngineEmission:
         state.phase = StandardExecutionPhase.FINALIZE
-        if (
-            context.run.metadata.get("_moduagent_resume_safety") == "not_resumable"
-            and not context.run.policy_state.get("_moduagent_repeat_read")
+        if context.run.metadata.get(
+            "_moduagent_resume_safety"
+        ) == "not_resumable" and not context.run.policy_state.get(
+            "_moduagent_repeat_read"
         ):
             context.run.metadata["_moduagent_resume_safety"] = "resumable"
 
