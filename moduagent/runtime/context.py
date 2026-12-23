@@ -68,6 +68,7 @@ class RunStatus(str, Enum):
     RUNNING = "running"
     WAITING_FOR_MODEL = "waiting_for_model"
     WAITING_FOR_TOOLS = "waiting_for_tools"
+    WAITING_FOR_APPROVAL = "waiting_for_approval"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -372,6 +373,12 @@ class AgentResult:
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     @property
+    def approval_id(self) -> str | None:
+        if self.finish_reason is FinishReason.WAITING_FOR_APPROVAL:
+            return self.metadata.get("approval_id")
+        return None
+
+    @property
     def error_summary(self) -> Mapping[str, Any]:
         """Return an immutable allowlisted terminal failure summary."""
 
@@ -431,6 +438,8 @@ class AgentResult:
     def explain(self) -> str:
         """Return a concise, secret-safe terminal run summary."""
 
+        if self.finish_reason is FinishReason.WAITING_FOR_APPROVAL:
+            return f"waiting for tool approval (run_id={_safe_run_id(self.run_id)})"
         if self.finish_reason == FinishReason.COMPLETED and self.error is None:
             return (
                 "agent run completed "

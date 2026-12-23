@@ -1,0 +1,148 @@
+"""Pause before reserving a batch. Resume the reviewed calls without a model turn."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import uuid
+from typing import Any
+
+from moduagent.approvals import ApprovalError, ApprovalPolicy, ApprovalRequest
+from moduagent.execution.base import EngineContext, EngineEmission, EngineOutcome
+from moduagent.messages import FinishReason, ToolCall
+
+
+_PENDING = "_moduagent_pending_approval"
+
+
+def _policy(context: EngineContext) -> ApprovalPolicy | None:
+    policy = context.result_contract.policy
+    return policy.approval if policy else None
+
+
+def _binding(
+    context: EngineContext,
+    approval_id: str,
+    calls: tuple[ToolCall, ...],
+    expires_at: float,
+) -> str:
+    run = context.run
+    try:
+        data = json.dumps(
+            [
+                approval_id,
+                run.run_id,
+                run.request.session_id,
+                dict(run.request.user_context),
+                run.step,
+                expires_at,
+                [call.to_dict() for call in calls],
+            ],
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (ValueError, TypeError):
+        raise ApprovalError("approval_invalid_input") from None
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def paused(context: EngineContext) -> EngineEmission:
+    ticket = context.run.policy_state[_PENDING]
+    return EngineEmission(
+        outcome=EngineOutcome(
+            FinishReason.WAITING_FOR_APPROVAL,
+            metadata={"approval_id": ticket["id"]},
+        )
+    )
+
+
+async def request_approval(context: EngineContext, calls: tuple[ToolCall, ...]) -> bool:
+    policy = _policy(context)
+    run = context.run
+    if not policy or not policy.required(calls) or _PENDING in run.policy_state:
+        return False
+    if run.request.delegation_context is not None:
+        raise ApprovalError("approval_delegation_unsupported")
+    if not calls or len({c.id for c in calls}) != len(calls):
+        raise ApprovalError("approval_invalid_input")
+    approval_id = uuid.uuid4().hex
+    expires = time.time() + policy.ttl_seconds
+    binding = _binding(context, approval_id, calls, expires)
+    request = ApprovalRequest(
+        approval_id, run.run_id, run.request.session_id, expires, calls
+    )
+    try:
+        await policy.store.submit(request)
+    except Exception:
+        raise ApprovalError("approval_store_failed") from None
+    run.policy_state[_PENDING] = {
+        "id": approval_id,
+        "binding": binding,
+        "expires": expires,
+    }
+    run.metadata["_moduagent_resume_safety"] = "resumable"
+    return True
+
+
+def _verify(
+    context: EngineContext, ticket: dict[str, Any], calls: tuple[ToolCall, ...]
+) -> None:
+    if ticket["binding"] != _binding(context, ticket["id"], calls, ticket["expires"]):
+        raise ApprovalError("approval_mismatch")
+    if time.time() >= ticket["expires"]:
+        raise ApprovalError("approval_expired")
+
+
+async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
+    """None starts a normal turn. An empty tuple means a still-pending review."""
+    run = context.run
+    ticket = run.policy_state.get(_PENDING)
+    if ticket is None:
+        return None
+    policy = _policy(context)
+    if policy is None:
+        raise ApprovalError("approval_mismatch")
+    try:
+        request = await policy.store.get(ticket["id"])
+    except Exception:
+        raise ApprovalError("approval_store_failed") from None
+    if (
+        not isinstance(request, ApprovalRequest)
+        or request.run_id != run.run_id
+        or request.session_id != run.request.session_id
+        or request.approval_id != ticket["id"]
+        or request.expires_at != ticket["expires"]
+        or not request.calls
+    ):
+        raise ApprovalError("approval_mismatch")
+    _verify(context, ticket, request.calls)
+    if request.status == "pending":
+        return ()
+    if request.status == "rejected":
+        raise ApprovalError("approval_rejected")
+    if request.status != "approved":
+        raise ApprovalError("approval_conflict")
+    return request.calls
+
+
+async def consume_approval(context: EngineContext, calls: tuple[ToolCall, ...]) -> None:
+    policy = _policy(context)
+    if not policy:
+        return
+    run = context.run
+    ticket = run.policy_state.get(_PENDING)
+    if ticket is None:
+        if policy.required(calls):
+            raise ApprovalError("approval_missing")
+        return
+    _verify(context, ticket, calls)
+    # A crash following the claim cannot be interpreted as permission to retry.
+    run.metadata["_moduagent_resume_safety"] = "manual_required"
+    try:
+        if await policy.store.consume(ticket["id"]) is not None:
+            raise ApprovalError("approval_conflict")
+    except Exception:
+        raise ApprovalError("approval_conflict") from None
+    del run.policy_state[_PENDING]

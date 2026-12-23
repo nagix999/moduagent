@@ -7,8 +7,10 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
 
+from moduagent.approvals import ApprovalError
 from moduagent.decision import DecisionKind, ExecutionDecision
 from moduagent.errors import ModuAgentError
+from moduagent.execution._approval import paused, request_approval, reviewed_calls
 from moduagent.execution._finalization import (
     FinalAnswer,
     decode_replay,
@@ -332,77 +334,95 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             yield await self._finalize(context, state, services, output_schema)
             return
 
-        while state.model_turn < budget.max_steps:
+        reviewed = await reviewed_calls(context)
+        if reviewed == ():
+            yield paused(context)
+            return
+        while reviewed or state.model_turn < budget.max_steps:
             if services.remaining_seconds(context) <= 0:
                 raise asyncio.TimeoutError
-            if self.policy.should_stop(context.run) and last_turn is not None:
-                if staged_finalization:
-                    yield await self._finalize(context, state, services, output_schema)
+            if reviewed:
+                context.run.add_message(
+                    Message.assistant(
+                        None, reviewed, metadata={"moduagent.ephemeral": True}
+                    ),
+                    persist=False,
+                )
+                decision = ExecutionDecision(DecisionKind.CALL_TOOLS, reviewed)
+                reviewed = None
+            else:
+                if self.policy.should_stop(context.run) and last_turn is not None:
+                    if staged_finalization:
+                        yield await self._finalize(
+                            context, state, services, output_schema
+                        )
+                        return
+                    yield await self._finish_direct(
+                        context,
+                        state,
+                        services,
+                        last_turn,
+                        last_assistant_message,
+                    )
                     return
-                yield await self._finish_direct(
+
+                state.phase = StandardExecutionPhase.ACT
+                state.model_turn += 1
+                context.run.step = state.model_turn
+                if state.model_turn == budget.max_steps:
+                    # A failed final ACT cannot make progress on replay. A
+                    # completed answer or transition to FINALIZE can still resume.
+                    safety = context.run.metadata.get("_moduagent_resume_safety")
+                    if safety != "manual_required":
+                        context.run.metadata["_moduagent_resume_safety"] = (
+                            "not_resumable"
+                        )
+                request = ModelRequest(
+                    messages=tuple(context.run.messages),
+                    tools=tools,
+                    output_schema=(None if staged_finalization else output_schema),
+                    options={
+                        key: value
+                        for key, value in context.config.model_options.items()
+                        if key != "tools"
+                    },
+                )
+                request = await services.prepare_model_request(
+                    context,
+                    request,
+                    phase="act",
+                    skill_phase="act",
+                )
+                await self._checkpoint(
                     context,
                     state,
                     services,
-                    last_turn,
-                    last_assistant_message,
+                    DurableBoundary.BEFORE_MODEL,
                 )
-                return
 
-            state.phase = StandardExecutionPhase.ACT
-            state.model_turn += 1
-            context.run.step = state.model_turn
-            if state.model_turn == budget.max_steps:
-                # A failed final ACT cannot make progress on replay. A
-                # completed answer or transition to FINALIZE can still resume.
-                safety = context.run.metadata.get("_moduagent_resume_safety")
-                if safety != "manual_required":
-                    context.run.metadata["_moduagent_resume_safety"] = "not_resumable"
-            request = ModelRequest(
-                messages=tuple(context.run.messages),
-                tools=tools,
-                output_schema=(None if staged_finalization else output_schema),
-                options={
-                    key: value
-                    for key, value in context.config.model_options.items()
-                    if key != "tools"
-                },
-            )
-            request = await services.prepare_model_request(
-                context,
-                request,
-                phase="act",
-                skill_phase="act",
-            )
-            await self._checkpoint(
-                context,
-                state,
-                services,
-                DurableBoundary.BEFORE_MODEL,
-            )
+                last_turn = await model_turn(
+                    context,
+                    services,
+                    request,
+                    phase="act",
+                    internal_event=(
+                        EventType.MODEL_DELTA if tools or staged_finalization else None
+                    ),
+                )
+                response = last_turn.response
+                calls = tuple(response.tool_calls or response.message.tool_calls)
+                assistant_message = Message.assistant(
+                    response.message.content,
+                    calls,
+                    metadata={"moduagent.ephemeral": True},
+                )
+                last_assistant_message = assistant_message
+                context.run.add_message(
+                    assistant_message,
+                    persist=False,
+                )
 
-            last_turn = await model_turn(
-                context,
-                services,
-                request,
-                phase="act",
-                internal_event=(
-                    EventType.MODEL_DELTA if tools or staged_finalization else None
-                ),
-            )
-            response = last_turn.response
-            calls = tuple(response.tool_calls or response.message.tool_calls)
-            assistant_message = Message.assistant(
-                response.message.content,
-                calls,
-                metadata={"moduagent.ephemeral": True},
-            )
-            last_assistant_message = assistant_message
-            context.run.add_message(
-                assistant_message,
-                persist=False,
-            )
-
-            decision = await self.policy.decide(context.run, response)
+                decision = await self.policy.decide(context.run, response)
             decision_event = AgentEvent(
                 EventType.POLICY_DECISION,
                 context.run.run_id,
@@ -518,6 +538,9 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                 )
                 return
 
+            if await request_approval(context, calls):
+                yield paused(context)
+                return
             state.tool_call_count += counted_calls
             context.run.tool_call_count = state.tool_call_count
             try:
@@ -529,6 +552,7 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                 )
             except (
                 asyncio.CancelledError,
+                ApprovalError,
                 ResultRejectedError,
                 ValidatorExecutionError,
             ):

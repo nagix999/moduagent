@@ -5,6 +5,7 @@ import json
 from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
+from moduagent.approvals import ApprovalError
 from moduagent.decision import DecisionKind, ExecutionDecision
 from moduagent.errors import ModuAgentError
 from moduagent.output.validation import (
@@ -20,6 +21,7 @@ from moduagent.decision.planning import (
     _STEP_VALIDATION_CODES,
     _STEP_VALIDATION_LOCATIONS,
 )
+from moduagent.execution._approval import paused, request_approval, reviewed_calls
 from moduagent.execution._finalization import (
     FinalAnswer,
     decode_replay,
@@ -225,6 +227,10 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
         # effects from the process that created the checkpoint.
         self._configure_policy(context, services)
         budget = services.budget(context)
+        reviewed = await reviewed_calls(context)
+        if reviewed == ():
+            yield paused(context)
+            return
 
         while True:
             if services.remaining_seconds(context) <= 0:
@@ -362,7 +368,21 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 raise RuntimeError(
                     f"{state.phase.value} phase has no current Plan step"
                 )
-            if state.phase is PlanExecutionPhase.STEP_VALIDATE:
+            if reviewed:
+                self._sync_legacy(context, state)
+                context.run.add_internal_message(
+                    Message.assistant(
+                        None, reviewed, metadata={"moduagent.ephemeral": True}
+                    )
+                )
+                repair_constraint = (
+                    self.recovery_controller.constraint_for_pending(state.tool_recovery)
+                    if state.tool_recovery.pending_failure is not None
+                    else None
+                )
+                decision = ExecutionDecision(DecisionKind.CALL_TOOLS, reviewed)
+                reviewed = None
+            elif state.phase is PlanExecutionPhase.STEP_VALIDATE:
                 self._sync_legacy(context, state)
                 decision = await asyncio.wait_for(
                     self.policy.validate_pending(context.run),
@@ -690,6 +710,9 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
             )
             return
 
+        if await request_approval(context, calls):
+            yield paused(context)
+            return
         context.run.tool_call_count += counted_calls
         try:
             outcome = await services.execute_tool_batch(
@@ -698,7 +721,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 allowed_tools=frozenset(step.allowed_tools),
                 repair_constraint=repair_constraint,
             )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ApprovalError):
             raise
         except Exception as exc:
             error_message = (

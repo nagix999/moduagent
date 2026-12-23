@@ -263,6 +263,7 @@ _OBSERVABILITY_EVENT_FIELDS: Mapping[EventType, tuple[str, ...]] = {
         "code",
         "retryable",
     ),
+    EventType.RUN_PAUSED: (),
     EventType.RUN_COMPLETED: (),
     EventType.RUN_FAILED: (),
 }
@@ -429,6 +430,7 @@ class ConsoleEventSink:
             EventType.FINALIZATION_COMPLETED,
             EventType.RETRY,
             EventType.STEP_RETRY,
+            EventType.RUN_PAUSED,
             EventType.RUN_COMPLETED,
             EventType.RUN_FAILED,
         }
@@ -693,6 +695,9 @@ class MetricsEventSink:
                     token_estimate,
                 )
 
+            if event.type is EventType.RUN_PAUSED:
+                self._run_started_at.pop(event.run_id, None)
+                await self._increment("runs.paused")
             if event.type in (EventType.RUN_COMPLETED, EventType.RUN_FAILED):
                 status = (
                     "completed" if event.type is EventType.RUN_COMPLETED else "failed"
@@ -782,6 +787,7 @@ class AuditEventSink:
             EventType.TOOL_REPAIR_SCHEDULED,
             EventType.TOOL_REPAIR_EXHAUSTED,
             EventType.STEP_FAILED,
+            EventType.RUN_PAUSED,
             EventType.RUN_COMPLETED,
             EventType.RUN_FAILED,
         }
@@ -1136,6 +1142,7 @@ _CONSOLE_LABELS: Mapping[str, Mapping[EventType, str]] = {
         EventType.FINALIZATION_STARTED: "Composing final answer",
         EventType.FINALIZATION_COMPLETED: "Final answer composed",
         EventType.RETRY: "Retrying operation",
+        EventType.RUN_PAUSED: "Agent waiting for tool approval",
         EventType.RUN_COMPLETED: "Agent run completed",
         EventType.RUN_FAILED: "Agent run failed",
     },
@@ -1180,6 +1187,7 @@ _CONSOLE_LABELS: Mapping[str, Mapping[EventType, str]] = {
         EventType.FINALIZATION_STARTED: "최종 답변 구성 중",
         EventType.FINALIZATION_COMPLETED: "최종 답변 구성 완료",
         EventType.RETRY: "작업 재시도 중",
+        EventType.RUN_PAUSED: "도구 실행 승인 대기",
         EventType.RUN_COMPLETED: "Agent 실행 완료",
         EventType.RUN_FAILED: "Agent 실행 실패",
     },

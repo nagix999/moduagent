@@ -52,6 +52,7 @@ class DurableBoundary(str, Enum):
 
     INITIALIZED = "initialized"
     BEFORE_MODEL = "before_model"
+    APPROVAL_PENDING = "approval_pending"
     TOOL_INVOCATION_PENDING = "tool_invocation_pending"
     AFTER_TOOL_OUTCOME = "after_tool_outcome"
     REPAIR_SCHEDULED = "repair_scheduled"

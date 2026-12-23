@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.10.0
+
+- Pause Standard and Plan before a protected tool batch. Resume the exact calls
+  after an explicit, expiring application decision. Keep private arguments in
+  the approval store and return an opaque request ID to the caller.
+- Add in-memory and SQLite review stores with atomic decision and consumption,
+  a public paused event and an offline example.
+- Fix restoration of Plan checkpoints awaiting a step result.
+
 ## 0.9.0
 
 - Add versioned execution policies for model attempts and tool batches.

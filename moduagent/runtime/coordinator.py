@@ -8,6 +8,7 @@ from dataclasses import replace
 from functools import partial
 from typing import Any
 
+from moduagent.approvals import ApprovalError
 from moduagent._descriptors import engine_configuration_fingerprint
 from moduagent.errors import (
     CheckpointNotFoundError,
@@ -327,9 +328,21 @@ class AgentRuntime(_RuntimeSupport):
             await services.failures.flush(run_id)
             if lease is not None:
                 lease.check()
-            terminal = await self._dispatcher.publish_terminal(
-                AgentEvent(event_type, run_id, {"result": result})
-            )
+            event = AgentEvent(event_type, run_id, {"result": result})
+            if event_type is EventType.RUN_PAUSED:
+                # Persist the sequence of the pause before allowing any observer
+                # to act on it. A resumed run must start after this event.
+                reserved = self._dispatcher.reserve(event)
+                try:
+                    await self._within(deadline, lifecycle.pause_for_approval)
+                    if lease is not None:
+                        lease.check()
+                except BaseException:
+                    self._dispatcher.discard(reserved)
+                    raise
+                terminal = await self._dispatcher.dispatch_reserved(reserved)
+            else:
+                terminal = await self._dispatcher.publish_terminal(event)
             if event_type is EventType.RUN_FAILED or self._retain_terminal_checkpoint(
                 context
             ):
@@ -353,6 +366,12 @@ class AgentRuntime(_RuntimeSupport):
                 context.primary_failure = None
                 lifecycle.cleanup_writes_allowed = False
                 services.checkpoints.invalidate()
+            if isinstance(exc, ApprovalError):
+                # Do not let an invalid or losing claimant replace the pending
+                # snapshot or save provisional conversation history.
+                lifecycle.cleanup_writes_allowed = False
+                services.checkpoints.invalidate()
+                context.metadata["_moduagent_resume_safety"] = "not_resumable"
             details = classify_exception(exc)
             if details.category == "result_validation":
                 context.metadata["_moduagent_resume_safety"] = "not_resumable"
@@ -522,6 +541,23 @@ class AgentRuntime(_RuntimeSupport):
         outcome: EngineOutcome,
         deadline: float,
     ) -> tuple[AgentResult, EventType]:
+        if outcome.finish_reason is FinishReason.WAITING_FOR_APPROVAL:
+            if (
+                not self.result_contract.policy
+                or not self.result_contract.policy.approval
+            ):
+                raise ExecutionInvariantError("approval policy required")
+            context.run.status = RunStatus.WAITING_FOR_APPROVAL
+            lifecycle.cleanup_writes_allowed = False
+            base = self._result(context.run, outcome.finish_reason)
+            return replace(
+                base,
+                metadata={
+                    **base.metadata,
+                    "approval_id": outcome.metadata["approval_id"],
+                    "recovery_action": "AWAIT_APPROVAL",
+                },
+            ), EventType.RUN_PAUSED
         outcome = replace(
             outcome,
             metadata=project_outcome_metadata(outcome.metadata),

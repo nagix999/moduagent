@@ -10,7 +10,7 @@ Start with a normal model or Tool-calling loop. Add bounded Context Memory,
 validated Pydantic output, strict Plan-and-Execute, checkpoint recovery,
 Skills, and observability only when your application needs them.
 
-> Current version: **0.9.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
+> Current version: **0.10.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
 
 New to ModuAgent? Follow the five short steps below. They use the stable Quick
 API; the explicit component API remains available for advanced composition.
@@ -53,6 +53,10 @@ Agent ──► Execution profile ──► Model
   tool batches. A final validator can request manual review, bounded tool-free
   regeneration or an opt-in Plan revision. Run `python -m examples.execution_policy`
   offline to see one rejected answer replaced before publication.
+- [Tool approval](examples/tool_approval.py) can pause a Standard or Plan run
+  before an entire tool batch. Inspect the private request in your trusted
+  application, record the decision, then call `agent.resume()`. Approval
+  requires a checkpoint store. Run `python -m examples.tool_approval` offline.
 - A conversation store saves history; a memory policy selects the model view.
 - A checkpoint store saves interrupted runs for safe recovery. Workers sharing
   Redis can opt into [run leases](examples/PRODUCTION.md) with
@@ -86,10 +90,10 @@ server; ModuAgent does not host a model itself.
 Install the package:
 
 ```bash
-python -m pip install "moduagent==0.9.0"
+python -m pip install "moduagent==0.10.0"
 ```
 
-If your package index does not contain `0.9.0` yet and you already have a 0.9
+If your package index does not contain `0.10.0` yet and you already have a 0.10
 source checkout, install it from the repository root:
 
 ```bash

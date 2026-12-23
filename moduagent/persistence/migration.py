@@ -149,7 +149,10 @@ def flatten_plan_engine_state(
             raise StateMigrationError("current_step_id does not exist in the plan")
 
     phase = str(state.get("phase", "plan"))
-    if phase in {"act_tool", "tool_recovery"}:
+    if phase == "step_result":
+        step["awaiting_step_result"] = True
+        phase = "act"
+    elif phase in {"act_tool", "tool_recovery"}:
         phase = "act"
 
     # The outer markers are authoritative. A mirrored engine value may be
