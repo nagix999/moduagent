@@ -261,7 +261,18 @@ def test_contract_errors_are_configuration_errors():
         (True, "PASSED", "result_rejected"),
     ],
 )
-def test_waf_example_checks_evidence_before_success(call, effect, code):
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {},
+        {"impact_status": "CONFIRMED"},
+        {"rule_payload_alignment": "NONE"},
+        {"verdict": "FP_LIKELY", "tuning_candidate": True, "tuning_scope": "q"},
+    ],
+)
+def test_waf_example_checks_evidence_before_success(call, effect, code, changes):
+    if changes and call:
+        code = "result_rejected"
     path = Path(__file__).resolve().parents[1] / "examples" / "triage_waf_logs.py"
     example = runpy.run_path(str(path))
 
@@ -278,7 +289,7 @@ def test_waf_example_checks_evidence_before_success(call, effect, code):
             confidence=0.5,
             summary="review",
             attack_families=[],
-            rule_payload_alignment="NONE",
+            rule_payload_alignment="HIGH",
             attack_attempt_likelihood="UNKNOWN",
             target_applicability="UNKNOWN",
             impact_status="UNKNOWN",
@@ -291,6 +302,7 @@ def test_waf_example_checks_evidence_before_success(call, effect, code):
             tuning_candidate=False,
         )
     )
+    answer = json.dumps({**json.loads(answer), **changes})
     calls = [(ToolCall("1", "collect_waf_evidence", {}),)] if call else []
     model = Model(*calls, "draft", answer)
     sink = Sink()

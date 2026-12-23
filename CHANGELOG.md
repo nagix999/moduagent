@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.8.1
+
+- Freeze Pydantic defaults and strip ignored fields before publishing or saving
+  structured answers. Reject replay if the decoded public value has changed.
+- Wait for history persistence before direct answer deltas and keep terminal
+  streams closed without creating a cancelled checkpoint.
+- Enforce WAF evidence consistency in the example. RAG management writes now
+  require both write permission and a caller-selected operation.
+
 ## 0.8.0
 
 - Add optional Redis run leases for competing workers. Set

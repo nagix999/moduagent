@@ -11,6 +11,7 @@ from moduagent.decision import DecisionKind, ExecutionDecision
 from moduagent.errors import ModuAgentError
 from moduagent.execution._finalization import (
     FinalAnswer,
+    decode_replay,
     finalize_staged,
     record_answer,
     replay_answer,
@@ -30,6 +31,7 @@ from moduagent.execution.base import (
 )
 from moduagent.messages import FinishReason, Message
 from moduagent.models import ModelRequest, ModelResponse
+from moduagent.output.replay import public_response
 from moduagent.runtime.context import RunContext
 from moduagent.runtime.events import AgentEvent, EventType, EventVisibility
 from moduagent.tools import ToolError, ToolErrorType, ToolResult
@@ -312,7 +314,7 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             yield EngineEmission(
                 outcome=EngineOutcome(
                     FinishReason.COMPLETED,
-                    output=services.decode_output(context, response),
+                    output=decode_replay(context, services, response),
                 )
             )
             return
@@ -604,10 +606,11 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
     def _promote_public_response(
         context: RunContext,
         message: Message,
+        content: str | None,
     ) -> None:
         metadata = dict(message.metadata)
         metadata.pop("moduagent.ephemeral", None)
-        public_message = replace(message, metadata=metadata)
+        public_message = replace(message, content=content, metadata=metadata)
         for index in range(len(context.messages) - 1, -1, -1):
             if context.messages[index] is message:
                 context.messages[index] = public_message
@@ -628,10 +631,12 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
         response = turn.response
         output = services.decode_output(context, response)
         await context.result_contract.validate(context.run, output)
+        if context.structured_output:
+            response = public_response(response, output)
         content = response.message.content
         has_calls = bool(response.tool_calls or response.message.tool_calls)
         if message is not None and not has_calls:
-            self._promote_public_response(context.run, message)
+            self._promote_public_response(context.run, message, content)
         state.phase = StandardExecutionPhase.DONE
         state.finalization_response = content
         record_answer(context, response)

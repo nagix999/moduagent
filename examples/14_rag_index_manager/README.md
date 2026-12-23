@@ -203,14 +203,14 @@ python3 -m examples.14_rag_index_manager \
   --request "변경된 문서를 확인하고 인덱싱 계획을 보여줘"
 ```
 
-Write Tools are absent unless the application explicitly supplies `--apply`.
+Choose exactly one operation (sync, rebuild or rollback) with `--apply --operation sync`. In Python the trusted caller must supply both `allow_writes=True` and `approved_operation`. Never infer approval from user text.
 The same request can then publish a validated generation:
 
 ```bash
 python3 -m examples.14_rag_index_manager \
   --env-file .env \
   --request "변경된 문서를 반영해서 인덱스를 동기화해줘" \
-  --apply \
+  --apply --operation sync \
   --verbose
 ```
 
@@ -370,6 +370,7 @@ try:
         manager,
         "변경된 문서를 반영해서 인덱스를 동기화해줘",
         allow_writes=True,
+        approved_operation="sync",
         event_sink=LoggingEventSink(),
         diagnostic_sink=diagnostics,
     )

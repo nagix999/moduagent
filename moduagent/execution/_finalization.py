@@ -13,7 +13,12 @@ from moduagent.execution.base import (
     FinalizationResult,
 )
 from moduagent.models import ModelRequest, ModelResponse
-from moduagent.output.replay import REPLAY_KEY, capture_fields, restore_response
+from moduagent.output.replay import (
+    REPLAY_KEY,
+    capture_fields,
+    restore_response,
+    verify_structured_replay,
+)
 
 
 def record_answer(context: EngineContext, response: ModelResponse) -> None:
@@ -36,6 +41,15 @@ def replay_answer(context: EngineContext, content: str) -> ModelResponse:
         context.output_replay_fields,
         context.run.policy_state.get(REPLAY_KEY, {}),
     )
+
+
+def decode_replay(
+    context: EngineContext, services: ExecutionServices, response: ModelResponse
+) -> Any:
+    output = services.decode_output(context, response)
+    if context.structured_output:
+        verify_structured_replay(output, response.message.content)
+    return output
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,7 +92,7 @@ async def finalize_staged(
         response = replay_answer(context, answer.content)
         result = FinalizationResult(
             response=response,
-            output=services.decode_output(context, response),
+            output=decode_replay(context, services, response),
             content=answer.content,
             persisted=answer.persisted,
         )

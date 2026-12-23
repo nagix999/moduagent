@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
-from moduagent.errors import StateMigrationError
+from moduagent.errors import OutputValidationError, StateMigrationError
 from moduagent.messages import Message, Usage
 from moduagent.models import ModelResponse
 from moduagent.output.codecs import (
@@ -17,6 +18,25 @@ from moduagent.output.codecs import (
 
 REPLAY_KEY = "_moduagent_output_replay"
 _SUPPORTED = ("finish_reason", "token_counts")
+
+
+def public_response(response: ModelResponse, output: Any) -> ModelResponse:
+    """Publish exactly the structured data the application accepted."""
+    try:
+        content = output.model_dump_json(round_trip=True, by_alias=True)
+    except Exception:
+        raise OutputValidationError("cannot serialize structured output") from None
+    return replace(response, message=replace(response.message, content=content))
+
+
+def verify_structured_replay(output: Any, content: str) -> None:
+    """A second decode must preserve all public fields, including defaults."""
+    try:
+        actual = output.model_dump_json(round_trip=True, by_alias=True)
+    except Exception:
+        actual = None
+    if actual is None or actual != content:
+        raise StateMigrationError("structured answer changed during replay")
 
 
 def replay_fields(codec: OutputCodec) -> tuple[str, ...] | None:

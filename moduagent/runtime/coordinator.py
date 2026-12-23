@@ -19,6 +19,7 @@ from moduagent.errors import (
 from moduagent.execution.base import EngineContext, EngineOutcome
 from moduagent.messages import FinishReason, Message
 from moduagent.models import ModelCapabilities
+from moduagent.output import PydanticOutputCodec
 from moduagent.output.replay import replay_fields
 from moduagent.persistence import (
     CheckpointStore,
@@ -202,6 +203,7 @@ class AgentRuntime(_RuntimeSupport):
             cleanup_writes_allowed=setup_error is None and resumed_snapshot is None,
         )
 
+        terminal_sent = False
         self._dispatcher.open_run(context, publisher)
         try:
             started = await self._dispatcher.publish(
@@ -226,6 +228,7 @@ class AgentRuntime(_RuntimeSupport):
                 model_capabilities=self._model_capabilities(),
                 output_replay_fields=replay_fields(self.output_codec),
                 result_contract=self.result_contract,
+                structured_output=type(self.output_codec) is PydanticOutputCodec,
             )
             lifecycle.bind(engine_context)
             if setup_error is not None:
@@ -300,8 +303,11 @@ class AgentRuntime(_RuntimeSupport):
                 context
             ):
                 await lifecycle.checkpoint_safely()
+            terminal_sent = True
             yield terminal
         except (GeneratorExit, asyncio.CancelledError) as exc:
+            if terminal_sent:
+                raise
             mark_terminal(context, FinishReason.CANCELLED)
             normalize_skill_resource_messages(context)
             if isinstance(exc, GeneratorExit):

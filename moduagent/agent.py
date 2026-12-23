@@ -31,6 +31,7 @@ from moduagent.memory import ConversationMemoryPolicy
 from moduagent.models import ModelClient
 from moduagent.observability import DiagnosticSink, EventSink
 from moduagent.output import OutputCodec, PydanticOutputCodec
+from moduagent.output.replay import verify_structured_replay
 from moduagent.output.validation import ResultValidator, ToolCalledExactlyOnce
 from moduagent.persistence import (
     CheckpointStore,
@@ -709,6 +710,8 @@ class Agent:
                     if isinstance(markers.response, Mapping)
                     else self.runtime.output_codec.decode(markers.response)
                 )
+                if type(self.runtime.output_codec) is PydanticOutputCodec:
+                    verify_structured_replay(output, markers.response)
             except Exception as exc:
                 raise DelegationFailure(
                     "delegation_reconciliation_output_invalid"

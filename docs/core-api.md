@@ -5,7 +5,7 @@
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.8.0
+python -m pip install moduagent==0.8.1
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -362,6 +362,14 @@ def inventory_agent(model, confirmed_count: int):
 
 전체 예시는 [WAF 분석](../examples/triage_waf_logs.py)과
 [RAG 인덱스 관리](../examples/14_rag_index_manager/agent.py)에서 확인할 수 있습니다.
+
+### 구조화된 결과의 저장과 재개
+
+0.8.1부터 기본 Pydantic 코덱은 검증한 객체를 JSON으로 직렬화해 공개하고
+저장합니다. 기본값이 포함되고 무시한 추가 필드는 빠집니다. 직렬화 별칭과
+입력 별칭을 맞추고 재개가 필요한 필드는 왕복 변환이 가능하도록 선언하세요.
+복원 값이 저장한 JSON과 다르면 재개를 거절합니다. 이전 버전의 실행은
+업그레이드 전에 종료하세요. 별도 코덱은 자신의 재생 규약을 계속 사용합니다.
 
 ## 대화와 스트리밍
 

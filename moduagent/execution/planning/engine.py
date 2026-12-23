@@ -17,6 +17,7 @@ from moduagent.decision.planning import (
 )
 from moduagent.execution._finalization import (
     FinalAnswer,
+    decode_replay,
     finalize_staged,
     replay_answer,
 )
@@ -248,7 +249,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                     outcome=self._outcome(
                         state,
                         FinishReason.COMPLETED,
-                        output=services.decode_output(context, response),
+                        output=decode_replay(context, services, response),
                     )
                 )
                 return

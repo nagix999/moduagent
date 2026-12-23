@@ -1,7 +1,7 @@
-"""Simple single-file WAF TP/FP analyzer using ModuAgent 0.8.0.
+"""Simple single-file WAF TP/FP analyzer using ModuAgent 0.8.1.
 
 Install:
-    python -m pip install "moduagent==0.8.0"
+    python -m pip install "moduagent==0.8.1"
 
 Required model environment:
     export VLLM_BASE_URL="http://localhost:8000/v1"
@@ -511,7 +511,12 @@ def build_agent(
 ) -> Agent:
     # The zero-argument Tool is bound to one validated row. The model cannot
     # replace the event by supplying different Tool arguments.
-    @tool(timeout_seconds=3, max_result_bytes=16_384)
+    @tool(
+        timeout_seconds=3,
+        max_result_bytes=16_384,
+        idempotent=True,
+        side_effect_level="read",
+    )
     def collect_waf_evidence() -> dict[str, Any]:
         """Return bounded local payload features and supplied investigation context."""
 
@@ -554,12 +559,24 @@ def build_agent(
             context.prior_analyst_verdict == "FP_CONFIRMED"
             or context.benign_business_context_confirmed is True
         )
+        evidence = build_evidence(event, context)
+        if result.rule_payload_alignment != evidence["rule_payload_alignment"]:
+            return False
+        if result.impact_status == "CONFIRMED" and not (
+            context.process_execution_detected
+            or context.outbound_connection_detected
+            or context.authentication_anomaly_detected
+        ):
+            return False
+        if result.verdict == "FP_LIKELY" and not evidence["benign_signals"]:
+            return False
         if result.verdict == "TP_CONFIRMED" and not tp_confirmed:
             return False
         if result.verdict == "FP_CONFIRMED" and not fp_confirmed:
             return False
         if result.tuning_candidate and not (
-            context.same_route_parameter_pattern is True
+            fp_confirmed
+            and context.same_route_parameter_pattern is True
             and (context.similar_event_count or 0) >= 3
         ):
             return False

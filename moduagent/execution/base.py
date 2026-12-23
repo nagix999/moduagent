@@ -135,6 +135,7 @@ class EngineContext:
     # Direct EngineContext users historically decode from text alone.
     output_replay_fields: tuple[str, ...] | None = ()
     result_contract: ResultContract = ResultContract()
+    structured_output: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.run, RunContext):

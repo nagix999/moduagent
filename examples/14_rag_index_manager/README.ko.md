@@ -379,13 +379,13 @@ python3 -m examples.14_rag_index_manager \
   --request "변경된 문서를 확인하고 인덱싱 계획을 보여줘"
 ```
 
-실제 새 세대를 게시하려면 애플리케이션이 명시적으로 `--apply`를 제공해야 한다.
+실제 새 세대를 게시하려면 애플리케이션이 명시적으로 `--apply --operation sync`를 제공해야 한다. Python에서도 쓰기 권한에 더해 신뢰할 수 있는 호출자가 `approved_operation`으로 sync, rebuild, rollback 중 하나를 지정해야 한다. 자연어 요청에서 이 값을 유추하지 않는다.
 
 ```bash
 python3 -m examples.14_rag_index_manager \
   --env-file .env \
   --request "변경된 문서를 반영해서 인덱스를 동기화해줘" \
-  --apply \
+  --apply --operation sync \
   --verbose
 ```
 
@@ -562,13 +562,14 @@ management_model = VLLMClient(
 Jupyter에서는 다음 셀처럼 top-level `await`로 실행한다. 먼저 dry-run을 권장한다.
 
 ```python
-async def run_request(request: str, *, allow_writes: bool = False):
+async def run_request(request: str, *, allow_writes=False, operation=None):
     try:
         return await rag.run_management_request(
             management_model,
             manager,
             request,
             allow_writes=allow_writes,
+            approved_operation=operation,
             event_sink=LoggingEventSink(),
             diagnostic_sink=diagnostics,
             supervisor_state_provider=lambda: supervisor_state.load(
@@ -609,6 +610,7 @@ try:
         result = await run_request(
             "변경된 문서를 반영해 새 인덱스 세대를 게시해줘",
             allow_writes=True,
+            operation="sync",
         )
         display(result.model_dump())
 finally:

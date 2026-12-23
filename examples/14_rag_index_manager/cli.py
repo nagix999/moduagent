@@ -104,7 +104,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="expose write Tools; without it all change requests are dry-run only",
+        help="permit the operation selected by --operation",
+    )
+    parser.add_argument(
+        "--operation",
+        choices=["sync", "rebuild", "rollback"],
+        help="approve one change for this request (requires --apply)",
     )
     parser.add_argument(
         "--embedding-dimension",
@@ -200,6 +205,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 async def run_cli(args: argparse.Namespace) -> str:
     if not args.documents:
         raise ValueError("--documents or RAG_DOCUMENT_ROOT is required")
+    if args.apply != (args.operation is not None) or (args.apply and not args.request):
+        raise ValueError("use --apply and --operation together with --request")
     validating = args.validate_generated is not None
     evaluating = args.evaluate_generated
     if validating and evaluating:
@@ -379,6 +386,7 @@ async def run_cli(args: argparse.Namespace) -> str:
                         manager,
                         args.request,
                         allow_writes=args.apply,
+                        approved_operation=args.operation,
                         event_sink=agent_event_sink,
                         diagnostic_sink=diagnostic_sink,
                         supervisor_state_provider=lambda: supervisor_state_store.load(

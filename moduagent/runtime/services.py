@@ -323,6 +323,14 @@ class RuntimeServices:
         return await self.events.publish_event(context, event)
 
     async def defer_event(self, context: EngineContext, event: AgentEvent) -> None:
+        # Direct answers are already checkpointed and promoted at this point.
+        # As with staged finalization, do not stream before history acknowledges.
+        if (
+            event.type is EventType.MODEL_DELTA
+            and event.visibility is EventVisibility.PUBLIC
+            and context.run.new_messages
+        ):
+            await self.persistence.persist_messages(context.run)
         await self.events.defer_event(context, event)
 
 
