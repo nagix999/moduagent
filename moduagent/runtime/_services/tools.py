@@ -236,6 +236,19 @@ class ToolService:
             operation="tool",
             count=len(calls),
         )
+        # Keep this cumulative even without a checkpoint store or a public trace.
+        # Unknown and custom executors default to potentially effectful.
+        registry = (
+            self.executor.registry if isinstance(self.executor, ToolExecutor) else None
+        )
+        for call in calls:
+            tool = registry.get(call.name) if registry is not None else None
+            if (
+                getattr(tool, "side_effect_level", None) not in ("none", "read")
+                or getattr(tool, "idempotent", False) is not True
+            ):
+                context.run.policy_state["_moduagent_tool_intent"] = True
+                break
         await self.persistence.before_tools(context)
         for call in calls:
             await self.events.defer_event(

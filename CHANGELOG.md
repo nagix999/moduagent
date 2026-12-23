@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.6.4
+
+- Include session queue time in the run deadline and reject overlapping
+  attempts to resume one run on the same in-memory store and event loop.
+- Surface a recovery action on failed results and exceptions. Suppress fresh
+  retries after potentially effectful tool attempts, and stop advertising
+  resume when execution limits prevent progress.
+- Bind declared output codec configuration to the agent fingerprint.
+
 ## 0.6.3
 
 - Added an application-scoped `ExecutionRegistry` for selecting custom

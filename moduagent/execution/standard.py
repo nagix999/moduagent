@@ -347,6 +347,12 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             state.phase = StandardExecutionPhase.ACT
             state.model_turn += 1
             context.run.step = state.model_turn
+            if state.model_turn == budget.max_steps:
+                # A failed final ACT cannot make progress on replay. A
+                # completed answer or transition to FINALIZE can still resume.
+                safety = context.run.metadata.get("_moduagent_resume_safety")
+                if safety != "manual_required":
+                    context.run.metadata["_moduagent_resume_safety"] = "not_resumable"
             request = ModelRequest(
                 messages=tuple(context.run.messages),
                 tools=tools,
@@ -445,7 +451,8 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                         Message.system(str(instruction)),
                         persist=False,
                     )
-                context.run.metadata["_moduagent_resume_safety"] = "resumable"
+                if state.model_turn < budget.max_steps:
+                    context.run.metadata["_moduagent_resume_safety"] = "resumable"
                 await self._checkpoint(
                     context,
                     state,
@@ -725,6 +732,8 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
         output_schema: Mapping[str, Any] | None,
     ) -> EngineEmission:
         state.phase = StandardExecutionPhase.FINALIZE
+        if context.run.metadata.get("_moduagent_resume_safety") == "not_resumable":
+            context.run.metadata["_moduagent_resume_safety"] = "resumable"
 
         async def prepare() -> ModelRequest:
             request = ModelRequest(

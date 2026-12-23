@@ -26,7 +26,8 @@ def run_deadlines(
     """Keep the local monotonic deadline and the shared UTC deadline in sync."""
 
     deadline = started_at + timeout
-    absolute = datetime.now(timezone.utc) + timedelta(seconds=timeout)
+    remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+    absolute = datetime.now(timezone.utc) + timedelta(seconds=remaining)
     incoming = getattr(request.delegation_context, "absolute_deadline", None)
     if isinstance(incoming, datetime):
         if incoming.tzinfo is None:

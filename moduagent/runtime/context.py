@@ -376,6 +376,13 @@ class AgentResult:
         )
 
     @property
+    def recovery_action(self) -> str | None:
+        """A next step for the whole request, distinct from a provider retry."""
+        if self.finish_reason is FinishReason.COMPLETED and self.error is None:
+            return None
+        return self.metadata.get("recovery_action", "STOP")
+
+    @property
     def tool_trace(self) -> tuple[Mapping[str, Any], ...]:
         """Return an immutable, bounded projection of the public Tool trace."""
 
@@ -407,6 +414,7 @@ class AgentResult:
                 else str(self.finish_reason)
             ),
             error_summary=self.error_summary,
+            recovery_action=self.recovery_action or "STOP",
         )
 
     def unwrap(self) -> Any:

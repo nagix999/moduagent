@@ -894,6 +894,8 @@ class InMemoryCheckpointStore:
         _validate_ttl(ttl_seconds)
         self._ttl_seconds = ttl_seconds
         self._clock = clock
+        # Same event loop and store instance only. No distributed lease.
+        self._active_runs: set[str] = set()
         self._snapshots: dict[str, str] = {}
         self._legacy_payloads: dict[str, str] = {}
         self._expires_at: dict[str, float] = {}

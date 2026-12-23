@@ -444,6 +444,15 @@ def compose_agent(
         else FullConversationMemoryPolicy()
     )
     resolved_output = TextOutputCodec() if output_codec is None else output_codec
+    codec_config = getattr(resolved_output, "configuration", None)
+    codec_details = {}
+    if codec_config is not None:
+        if not isinstance(codec_config, Mapping):
+            raise ConfigurationError("output codec configuration must be a mapping")
+        _validate_declarative_mapping(codec_config, "output codec configuration")
+        codec_details["configuration_fingerprint"] = engine_configuration_fingerprint(
+            codec_config
+        )
     resolved_conversation_store = (
         InMemoryConversationStore()
         if conversation_store is None
@@ -523,6 +532,7 @@ def compose_agent(
         tools=tool_specs,
         output_contract={
             "codec": _qualified_type_name(resolved_output),
+            **codec_details,
             "structured": output_schema is not None,
             "schema_fingerprint": (
                 fingerprint(_plain(output_schema))

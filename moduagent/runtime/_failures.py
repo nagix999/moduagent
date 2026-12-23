@@ -14,6 +14,7 @@ from moduagent.decision.planning import (
 )
 from moduagent.delegation.budget import BudgetExceeded
 from moduagent.errors import (
+    RunInProgressError,
     CancellationError,
     ConfigurationError,
     CheckpointNotFoundError,
@@ -45,6 +46,8 @@ from moduagent.runtime.model_guard import (
 
 _NON_RESUMABLE_GUARD_REASONS = frozenset(
     {
+        FinishReason.MAX_STEPS,
+        FinishReason.MAX_TOOL_CALLS,
         FinishReason.MAX_MODEL_TURNS,
         FinishReason.NO_PROGRESS,
     }
@@ -110,6 +113,10 @@ class ExceptionDetails:
 
 # Check subclasses before their parents, especially PersistenceError.
 _EXCEPTION_KINDS = (
+    (
+        RunInProgressError,
+        ExceptionDetails("concurrency", "run_in_progress", "runtime", "admission"),
+    ),
     (
         asyncio.TimeoutError,
         ExceptionDetails(
@@ -402,6 +409,27 @@ _OUTCOME_CODES = {
     FinishReason.NO_PROGRESS: ("model_progress", "model_no_progress", False),
     FinishReason.ERROR: ("execution", "execution_failed", False),
 }
+
+
+def recovery_metadata(run: RunContext, metadata: Mapping[str, Any]) -> dict[str, Any]:
+    """Choose a safe caller action after diagnostics have classified the cause."""
+    summary = dict(metadata["error_summary"])
+    safety = run.metadata.get("_moduagent_resume_safety")
+    # A transient model error does not establish that repeating a write is safe.
+    attempted = run.policy_state.get("_moduagent_tool_intent")
+    if attempted or safety == "manual_required" or run.request.resume_run_id:
+        summary["retryable"] = False
+    if summary.get("resumable"):
+        action = "RESUME"
+    elif attempted or summary.get("code") == "run_in_progress":
+        action = "RECONCILE"
+    elif safety == "manual_required":
+        action = "MANUAL_REVIEW"
+    elif summary.get("retryable"):
+        action = "RETRY"
+    else:
+        action = "STOP"
+    return {**metadata, "error_summary": summary, "recovery_action": action}
 
 
 def mark_terminal(run: RunContext, reason: FinishReason) -> bool:

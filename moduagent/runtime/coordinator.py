@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import uuid
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from dataclasses import replace
@@ -34,6 +33,7 @@ from moduagent.runtime._failures import (
     outcome_summary,
     project_outcome_metadata,
     public_error,
+    recovery_metadata,
 )
 from moduagent.runtime._identity import (
     AgentIdentity,
@@ -79,14 +79,16 @@ class AgentRuntime(_RuntimeSupport):
         request: RunRequest,
         *,
         stream_model: bool,
+        run_id: str,
+        admission_error: Exception | None,
+        run_started_at: float,
     ) -> AsyncGenerator[AgentEvent, None]:
         if not isinstance(request, RunRequest):
             raise TypeError("request must be a RunRequest")
         self._validate_engine_descriptor()
         identity = self._agent_identity()
         bindings = getattr(self, "runtime_bindings", None)
-        run_id = request.resume_run_id or request.assigned_run_id or uuid.uuid4().hex
-        run_started_at = asyncio.get_running_loop().time()
+        queue_wait = max(0.0, asyncio.get_running_loop().time() - run_started_at)
         deadline, absolute_deadline = run_deadlines(
             request,
             started_at=run_started_at,
@@ -99,6 +101,8 @@ class AgentRuntime(_RuntimeSupport):
         # Resume is loaded before the EventPublisher is created so the first
         # new event continues the durable monotonic sequence.
         try:
+            if admission_error is not None:
+                raise admission_error
             trusted_identity = await self._within(
                 deadline, lambda: resolve_claims(request, bindings)
             )
@@ -162,6 +166,7 @@ class AgentRuntime(_RuntimeSupport):
             **event_identity,
         )
         context.diagnostic_reporter = self.diagnostic_reporter
+        context.metadata["_moduagent_session_queue_wait_seconds"] = queue_wait
         context.metadata["_moduagent_engine_id"] = self.engine.engine_id
         context.metadata["_moduagent_engine_state_version"] = self.engine.state_version
         context.metadata["_moduagent_event_sequence"] = initial_sequence
@@ -192,7 +197,7 @@ class AgentRuntime(_RuntimeSupport):
                         "agent": self.config.name,
                         "session_id": request.session_id,
                         "user_context": dict(request.user_context),
-                        "queue_wait_seconds": self._session_queue_wait_seconds(),
+                        "queue_wait_seconds": queue_wait,
                     },
                 )
             )
@@ -494,9 +499,6 @@ class AgentRuntime(_RuntimeSupport):
         )
         metadata = {
             "agent": self.config.name,
-            "_moduagent_session_queue_wait_seconds": (
-                self._session_queue_wait_seconds()
-            ),
             **{
                 key: value
                 for key, value in self.config.metadata.items()
@@ -536,6 +538,17 @@ class AgentRuntime(_RuntimeSupport):
         return capabilities
 
     def _validate_engine_descriptor(self) -> None:
+        if self.agent_spec is not None:
+            expected = self.agent_spec.output_contract.get("configuration_fingerprint")
+            config = getattr(self.output_codec, "configuration", None)
+            if config is not None or expected is not None:
+                if (
+                    not isinstance(config, Mapping)
+                    or engine_configuration_fingerprint(config) != expected
+                ):
+                    raise ConfigurationError(
+                        "output codec configuration changed after Agent composition"
+                    )
         if self.engine.engine_id != self.resolved_spec.get("engine_id"):
             raise ConfigurationError(
                 "execution Engine ID changed after Agent composition"
@@ -592,6 +605,8 @@ class AgentRuntime(_RuntimeSupport):
     ) -> AgentResult:
         """Attach ephemeral run counters without checkpointing clock values."""
 
+        if result.metadata.get("error_summary"):
+            result = replace(result, metadata=recovery_metadata(context, result.metadata))
         raw_model_turns = context.metadata.get("_moduagent_model_turns", 0)
         model_turns = (
             raw_model_turns

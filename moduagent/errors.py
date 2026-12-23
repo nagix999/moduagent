@@ -9,6 +9,10 @@ class ModuAgentError(Exception):
     """Base class for framework-level failures."""
 
 
+class RunInProgressError(ModuAgentError):
+    """Another local owner is still processing this run."""
+
+
 class AgentRunError(ModuAgentError, RuntimeError):
     """A safe, structured view of a non-successful Agent result.
 
@@ -23,12 +27,14 @@ class AgentRunError(ModuAgentError, RuntimeError):
         run_id: str,
         finish_reason: str,
         error_summary: Mapping[str, Any] | None = None,
+        recovery_action: str = "STOP",
     ) -> None:
         self.run_id = _safe_error_text(run_id, limit=256) or "unknown"
         self.finish_reason = _safe_error_text(finish_reason, limit=64) or "error"
         self.error_summary = MappingProxyType(_safe_agent_error_summary(error_summary))
         self.category = self.error_summary.get("category")
         self.code = self.error_summary.get("code")
+        self.recovery_action = recovery_action
         self.retryable = self.error_summary.get("retryable")
         self.resumable = self.error_summary.get("resumable")
         self.failure_id = self.error_summary.get("failure_id")
