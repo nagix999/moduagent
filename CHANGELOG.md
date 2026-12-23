@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.20.0
+
+- Add `moduagent.testing.verify_scenario` for absolute run outcomes, complete tool order, counters and application-provided checks. Missing requested data cannot silently pass.
+- Add an offline two-tool example covering approved writes, context restoration and lost replies.
+- Exercise tool calling, SQLite review, checkpoint reconstruction and structured output with local vLLM and Ollama servers. Expand the upgrade matrix to eight published releases and run a two-minute bounded workload.
+
 ## 0.19.0
 
 - Share tool request counting and budget checks between Standard and Plan, and share recovery decisions between result and checkpoint views.
