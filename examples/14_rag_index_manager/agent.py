@@ -239,6 +239,7 @@ def make_management_tools(
     manager: RAGIndexManager,
     *,
     allow_writes: bool = False,
+    approved_operation: Literal["sync", "rebuild", "rollback"] | None = None,
     audit: ManagementAudit | None = None,
     supervisor_state_provider: Callable[[], SupervisorState] | None = None,
 ) -> tuple[Any, ...]:
@@ -295,8 +296,10 @@ def make_management_tools(
         return await resolved_audit.execute("preview_incremental_sync", run)
 
     tools: list[Any] = [inspect_index_status, preview_incremental_sync]
-    if not allow_writes:
+    if approved_operation is None:
         return tuple(tools)
+    if not allow_writes or approved_operation not in ("sync", "rebuild", "rollback"):
+        raise ValueError("a write requires permission and one approved operation")
 
     @function_tool(
         name="apply_incremental_sync",
@@ -340,14 +343,12 @@ def make_management_tools(
 
         return await resolved_audit.execute("rollback_previous_generation", run)
 
-    tools.extend(
-        (
-            apply_incremental_sync,
-            rebuild_entire_index,
-            rollback_previous_generation,
-        )
-    )
-    return tuple(tools)
+    approved = {
+        "sync": apply_incremental_sync,
+        "rebuild": rebuild_entire_index,
+        "rollback": rollback_previous_generation,
+    }
+    return (approved[approved_operation],)
 
 
 def build_management_agent(
@@ -355,6 +356,7 @@ def build_management_agent(
     manager: RAGIndexManager,
     *,
     allow_writes: bool = False,
+    approved_operation: Literal["sync", "rebuild", "rollback"] | None = None,
     audit: ManagementAudit | None = None,
     event_sink: EventSink | None = None,
     diagnostic_sink: DiagnosticSink | None = None,
@@ -383,6 +385,7 @@ def build_management_agent(
         tools=make_management_tools(
             manager,
             allow_writes=allow_writes,
+            approved_operation=approved_operation,
             audit=resolved_audit,
             supervisor_state_provider=supervisor_state_provider,
         ),
@@ -418,6 +421,7 @@ async def run_management_request(
     request: str,
     *,
     allow_writes: bool = False,
+    approved_operation: Literal["sync", "rebuild", "rollback"] | None = None,
     event_sink: EventSink | None = None,
     diagnostic_sink: DiagnosticSink | None = None,
     supervisor_state_provider: Callable[[], SupervisorState] | None = None,
@@ -434,6 +438,7 @@ async def run_management_request(
         model,
         manager,
         allow_writes=allow_writes,
+        approved_operation=approved_operation,
         audit=audit,
         event_sink=event_sink,
         diagnostic_sink=diagnostic_sink,
@@ -444,7 +449,8 @@ async def run_management_request(
             json.dumps(
                 {
                     "untrusted_management_request": request.strip(),
-                    "writes_enabled_by_application": allow_writes,
+                    "writes_enabled_by_application": approved_operation is not None,
+                    "approved_operation": approved_operation,
                 },
                 ensure_ascii=False,
             )

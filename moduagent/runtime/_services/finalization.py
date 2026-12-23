@@ -17,6 +17,7 @@ from moduagent.models import (
     ModelResponse,
 )
 from moduagent.output import OutputCodec
+from moduagent.output.replay import public_response
 from moduagent.runtime._services.events import ServiceEvents
 from moduagent.runtime.context import RunContext
 from moduagent.runtime.events import AgentEvent, EventType, EventVisibility
@@ -82,6 +83,9 @@ class FinalizationService:
         if content is None or not str(content).strip():
             raise ModelProtocolError("finalization response is empty")
         await context.result_contract.validate(context.run, output)
+        if context.structured_output:
+            response = public_response(response, output)
+            content = response.message.content
         finalized = FinalizationResult(
             response=response,
             output=output,

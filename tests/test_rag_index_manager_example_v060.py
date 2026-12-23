@@ -2289,18 +2289,18 @@ def test_management_agent_exposes_write_tools_only_after_application_opt_in(
         "preview_incremental_sync",
     ]
     assert [tool.side_effect_level for tool in read_tools] == ["read", "advisory"]
-    assert [tool.name for tool in write_tools] == [
-        "inspect_index_status",
-        "preview_incremental_sync",
-        "apply_incremental_sync",
-        "rebuild_entire_index",
-        "rollback_previous_generation",
-    ]
-    assert [tool.side_effect_level for tool in write_tools[2:]] == [
-        "write",
-        "write",
-        "write",
-    ]
+    assert [tool.name for tool in write_tools] == [tool.name for tool in read_tools]
+    for operation, name in (
+        ("sync", "apply_incremental_sync"),
+        ("rebuild", "rebuild_entire_index"),
+        ("rollback", "rollback_previous_generation"),
+    ):
+        scoped = agent_module.make_management_tools(
+            fixture.manager, allow_writes=True, approved_operation=operation
+        )
+        assert [tool.name for tool in scoped] == [name]
+        assert scoped[0].side_effect_level == "write"
+        assert not scoped[0].schema.parameters["properties"]
     assert all(
         set(tool.schema.parameters["properties"]) == set() for tool in write_tools
     )
@@ -2529,6 +2529,7 @@ def test_management_agent_never_marks_a_failed_write_operation_retryable(
                 fixture.manager,
                 "변경 사항을 동기화해줘",
                 allow_writes=True,
+                approved_operation="sync",
             )
         assert caught.value.category == "tool_failure"
         assert caught.value.code == "execution_error"
@@ -2712,6 +2713,7 @@ def test_management_failure_correlates_pipeline_stage_and_safe_diagnostic(
                 fixture.manager,
                 "변경 사항을 동기화해줘",
                 allow_writes=True,
+                approved_operation="sync",
                 event_sink=event_sink,
                 diagnostic_sink=diagnostic_sink,
             )
