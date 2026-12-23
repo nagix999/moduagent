@@ -11,6 +11,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from moduagent.errors import PersistenceError
 from moduagent.messages import Message
+from moduagent.persistence._lease import RedisRunLease
 from moduagent.persistence._sync import call_maybe_async
 
 
@@ -692,6 +693,8 @@ class RedisConversationStore:
         session_id: str,
         idempotency_key: str,
         messages: Sequence[Message],
+        *,
+        _lease: RedisRunLease | None = None,
     ) -> bool:
         key = self._key(session_id)
         _validate_identifier(idempotency_key, "idempotency_key")
@@ -705,17 +708,14 @@ class RedisConversationStore:
         rows = [_encode_message_row(message) for message in additions]
         digest = _message_batch_digest(additions)
         ttl = 0 if self._ttl_seconds is None else self._ttl_seconds
-        result = await _call(
-            self._client.eval,
-            _REDIS_APPEND_ONCE_SCRIPT,
-            2,
-            key,
-            f"{key}:idempotency",
-            idempotency_key,
-            digest,
-            ttl,
-            *rows,
-        )
+        keys = (key, f"{key}:idempotency")
+        args = (idempotency_key, digest, ttl, *rows)
+        if _lease is None:
+            result = await _call(
+                self._client.eval, _REDIS_APPEND_ONCE_SCRIPT, 2, *keys, *args
+            )
+        else:
+            result = await _lease.fenced(_GUARDED_APPEND, keys, *args)
         numeric = int(result)
         if numeric < 0:
             raise ValueError("idempotency key was reused with different messages")
@@ -1049,3 +1049,31 @@ if ttl and ttl > 0 then
 end
 return 1
 """
+
+# Redis executes the check and existing append_once script as one operation.
+_GUARDED_APPEND = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return -2 end
+local KEYS = {KEYS[2], KEYS[3]}
+local args = {}
+for i = 2, #ARGV do args[i-1] = ARGV[i] end
+local ARGV = args
+""" + _REDIS_APPEND_ONCE_SCRIPT
+
+
+async def append_with_lease(
+    store: ConversationStore,
+    lease: RedisRunLease,
+    session_id: str,
+    idempotency_key: str,
+    messages: Sequence[Message],
+) -> bool:
+    """Fence same-client history atomically. Other stores retain append_once."""
+    if isinstance(store, ScopedConversationStore):
+        session_id = store.scoped_session_id(session_id)
+        store = store.store
+    if isinstance(store, RedisConversationStore) and store._client is lease.client:
+        return await store.append_once(
+            session_id, idempotency_key, messages, _lease=lease
+        )
+    await lease.refresh()
+    return await store.append_once(session_id, idempotency_key, messages)

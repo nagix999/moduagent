@@ -113,6 +113,18 @@ class ToolExecutionContext(Mapping[str, Any]):
     tool_call_id: str | None = None
     attempt: int = 1
     trusted_identity: ToolExecutionIdentity | None = None
+    _batch_index: int | None = field(default=None, repr=False)
+    _before_invoke: Callable[[], Awaitable[None]] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    @property
+    def idempotency_key(self) -> str | None:
+        """One key per logical runtime call, stable across executor retries."""
+        if not self.run_id or not self.tool_call_id or self._batch_index is None:
+            return None
+        identity = (self.run_id, self._batch_index, self.tool_call_id)
+        return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
     def __post_init__(self) -> None:
         if self.attempt < 1:

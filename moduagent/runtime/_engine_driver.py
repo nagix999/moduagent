@@ -8,6 +8,7 @@ from contextlib import suppress
 
 from moduagent.errors import ExecutionInvariantError
 from moduagent.execution.base import EngineEmission, EngineOutcome
+from moduagent.persistence._lease import RedisRunLease
 from moduagent.runtime._event_dispatcher import TERMINAL_EVENT_TYPES
 from moduagent.runtime._services.events import EventBuffer
 from moduagent.runtime.events import AgentEvent
@@ -20,6 +21,7 @@ async def drive_engine(
     run_id: str,
     deadline: float,
     publish: Callable[[AgentEvent], Awaitable[AgentEvent]],
+    lease: RedisRunLease | None = None,
 ) -> AsyncGenerator[AgentEvent | EngineOutcome, None]:
     """Publish ordered events, then return exactly one validated outcome.
 
@@ -42,10 +44,18 @@ async def drive_engine(
         if not pending.done():
             pending.cancel()
 
+    def revoke(_: asyncio.Future[None]) -> None:
+        if not pending.done():
+            pending.cancel()
+
+    if lease is not None:
+        lease.lost.add_done_callback(revoke)
     timer = loop.call_at(deadline, expire)
     try:
         while True:
             await events.wait_for_activity(pending)
+            if lease is not None:
+                lease.check()
             if expired or loop.time() >= deadline:
                 raise asyncio.TimeoutError
             batch = events.drain_events()
@@ -87,6 +97,8 @@ async def drive_engine(
             pending = asyncio.create_task(anext(iterator))
     finally:
         timer.cancel()
+        if lease is not None:
+            lease.lost.remove_done_callback(revoke)
         # Collect finished tasks too. The engine may have failed while the
         # consumer was suspended at a yield or while closing the stream.
         if not pending.done():

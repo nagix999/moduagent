@@ -15,6 +15,8 @@ from moduagent.decision.planning import (
 from moduagent.delegation.budget import BudgetExceeded
 from moduagent.errors import (
     RunInProgressError,
+    RunLeaseLostError,
+    RunLeaseUnavailableError,
     CancellationError,
     ConfigurationError,
     CheckpointNotFoundError,
@@ -118,6 +120,16 @@ class ExceptionDetails:
 
 # Check subclasses before their parents, especially PersistenceError.
 _EXCEPTION_KINDS = (
+    (
+        RunLeaseLostError,
+        ExceptionDetails("concurrency", "run_lease_lost", "runtime", "ownership"),
+    ),
+    (
+        RunLeaseUnavailableError,
+        ExceptionDetails(
+            "concurrency", "run_lease_unavailable", "runtime", "admission"
+        ),
+    ),
     (
         RunInProgressError,
         ExceptionDetails("concurrency", "run_in_progress", "runtime", "admission"),
@@ -440,7 +452,7 @@ def recovery_metadata(run: RunContext, metadata: Mapping[str, Any]) -> dict[str,
         summary["retryable"] = False
     if summary.get("resumable"):
         action = "RESUME"
-    elif attempted or summary.get("code") == "run_in_progress":
+    elif attempted or summary.get("code") in {"run_in_progress", "run_lease_lost"}:
         action = "RECONCILE"
     elif safety == "manual_required":
         action = "MANUAL_REVIEW"
