@@ -5,7 +5,7 @@
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.20.1
+python -m pip install moduagent==0.20.2
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -813,3 +813,10 @@ elif view.can_resume:
 기본 실행기는 요청 수 `tool_requests`, 재시도를 포함한 실제 호출 시도 `tool_invocations`,
 성공과 실패한 호출 결과 `tool_successes`, `tool_failures`, 실행 전 거부 `tool_rejected`를
 구분합니다. 중단된 실행에서는 마지막 저장 이후의 변경이 반영되지 않을 수 있습니다.
+
+0.14 계열의 승인 대기처럼 이전 도구 요청의 세부 집계가 없는 저장본을 재개하면
+누적 횟수를 확정할 수 없습니다. 이때 위 다섯 항목은 `run_usage`에서 생략되며
+`RunReport`와 해당 결과를 포함한 `BatchUsage`에서는 `None`입니다.
+합산 전에 `is None`으로 확인하세요. 실제 0회는 정수 `0`으로 유지합니다.
+`verify_scenario`는 확인할 수 없는 횟수나 전체 순서를 요구하면 실패합니다.
+`tool_calls`는 계속 예산 차감량을 표시하므로 실제 시도 횟수를 대신할 수 없습니다.

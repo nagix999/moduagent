@@ -10,6 +10,8 @@ on:
       - moduagent/tools/**
       - moduagent/execution/**
       - moduagent/runtime/**
+      - moduagent/_batch.py
+      - moduagent/run_state.py
       - moduagent/approvals.py
       - moduagent/persistence/**
       - moduagent/cli.py
@@ -59,8 +61,9 @@ jobs:
           0.18.0 772ecd2d335adf7181155d2feae35f9245611e2ad016b0480bb792c4a1173f3b
           0.19.0 6e4aaa7f27cd7cc60b0c6f5c669997dd7cba6ecb94db3c5e53336e4808af9a5a
           0.20.0 db82a340472a4d9846f6232a32a13bcd3a3f1cd9b713e4b6517aecfe4d590d39
+          0.20.1 27d04d5e176c23c3ffce6d5e62560ccad2a51add1e631f52f78d1ab7159a39c2
           WHEELS
-          test "$checked" -eq 9
+          test "$checked" -eq 10
       - name: Check sustained bounded execution and retained state
         run: python -m benchmarks.operations --seconds 120 --concurrency 8 --trace
 
