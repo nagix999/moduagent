@@ -1,7 +1,7 @@
-"""Simple single-file WAF TP/FP analyzer using ModuAgent 0.6.2.
+"""Simple single-file WAF TP/FP analyzer using ModuAgent 0.6.3.
 
 Install:
-    python -m pip install "moduagent==0.6.2"
+    python -m pip install "moduagent==0.6.3"
 
 Required model environment:
     export VLLM_BASE_URL="http://localhost:8000/v1"
@@ -42,8 +42,23 @@ from pathlib import Path
 from typing import Any, Literal, Mapping
 from urllib.parse import unquote_plus
 
-from pydantic import BaseModel, ConfigDict, Field, IPvAnyAddress, ValidationError, model_validator
-from moduagent import Agent, AgentRunError, ConsoleEventSink, EventType, RunLimits, VLLMClient, tool
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    IPvAnyAddress,
+    ValidationError,
+    model_validator,
+)
+from moduagent import (
+    Agent,
+    AgentRunError,
+    ConsoleEventSink,
+    EventType,
+    RunLimits,
+    VLLMClient,
+    tool,
+)
 
 
 MODEL_TIMEOUT_SECONDS = 300.0
@@ -205,7 +220,9 @@ class InvestigationContext(BaseModel):
     same_route_parameter_pattern: bool | None = None
     known_security_scanner: bool | None = None
     authorized_security_test: bool | None = None
-    source_reputation: Literal["MALICIOUS", "SUSPICIOUS", "CLEAN", "UNKNOWN"] = "UNKNOWN"
+    source_reputation: Literal["MALICIOUS", "SUSPICIOUS", "CLEAN", "UNKNOWN"] = (
+        "UNKNOWN"
+    )
     correlation_coverage: Literal["complete", "partial", "none", "unknown"] = "unknown"
     database_error_detected: bool | None = None
     authentication_anomaly_detected: bool | None = None
@@ -254,10 +271,16 @@ class WAFAnalysis(BaseModel):
 
 # These regexes identify attack shapes only. They do not decide TP/FP by themselves.
 PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
-    ("sql_injection", re.compile(r"\bunion\s+(?:all\s+)?select\b", re.I), "UNION SELECT"),
     (
         "sql_injection",
-        re.compile(r"(?:['\"]\s*)?\b(?:or|and)\s+['\"]?\d+['\"]?\s*=\s*['\"]?\d+", re.I),
+        re.compile(r"\bunion\s+(?:all\s+)?select\b", re.I),
+        "UNION SELECT",
+    ),
+    (
+        "sql_injection",
+        re.compile(
+            r"(?:['\"]\s*)?\b(?:or|and)\s+['\"]?\d+['\"]?\s*=\s*['\"]?\d+", re.I
+        ),
         "boolean tautology",
     ),
     (
@@ -267,13 +290,18 @@ PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ),
     (
         "command_injection",
-        re.compile(r"(?:;|\|\||&&|\|)\s*(?:sh|bash|cmd|powershell|curl|wget|whoami|id)\b", re.I),
+        re.compile(
+            r"(?:;|\|\||&&|\|)\s*(?:sh|bash|cmd|powershell|curl|wget|whoami|id)\b", re.I
+        ),
         "OS command separator",
     ),
     ("path_traversal", re.compile(r"(?:\.\.[/\\]){1,}"), "parent-directory traversal"),
     (
         "server_side_request_forgery",
-        re.compile(r"(?:https?|gopher)://(?:localhost|127\.0\.0\.1|169\.254\.169\.254|\[::1\])", re.I),
+        re.compile(
+            r"(?:https?|gopher)://(?:localhost|127\.0\.0\.1|169\.254\.169\.254|\[::1\])",
+            re.I,
+        ),
         "internal URL target",
     ),
     ("file_inclusion", re.compile(r"(?:file|php|data)://", re.I), "stream wrapper"),
@@ -369,7 +397,10 @@ def signature_family(event: WAFEvent) -> str:
         (("log4j", "log4shell", "jndi"), "log4shell_jndi"),
         (("scanner", "scanning", "bot"), "automated_scanning"),
     )
-    return next((family for markers, family in groups if any(m in text for m in markers)), "unknown")
+    return next(
+        (family for markers, family in groups if any(m in text for m in markers)),
+        "unknown",
+    )
 
 
 def build_evidence(event: WAFEvent, context: InvestigationContext) -> dict[str, Any]:
@@ -527,11 +558,17 @@ def parse_row(raw: Mapping[str, Any]) -> tuple[WAFEvent, InvestigationContext]:
         context_data = (
             nested
             if isinstance(nested, Mapping)
-            else {name: raw[name] for name in InvestigationContext.model_fields if name in raw}
+            else {
+                name: raw[name]
+                for name in InvestigationContext.model_fields
+                if name in raw
+            }
         )
     if not isinstance(event_data, Mapping) or not isinstance(context_data, Mapping):
         raise TypeError("event and context must be JSON objects")
-    return WAFEvent.model_validate(event_data), InvestigationContext.model_validate(context_data)
+    return WAFEvent.model_validate(event_data), InvestigationContext.model_validate(
+        context_data
+    )
 
 
 async def analyze_row(
@@ -560,12 +597,19 @@ async def analyze_row(
     )
     request_event = event.model_dump(mode="json")
     request_event["payload"] = event.payload[:model_payload_chars]
-    request_event["payload_truncated_for_model"] = len(event.payload) > model_payload_chars
+    request_event["payload_truncated_for_model"] = (
+        len(event.payload) > model_payload_chars
+    )
     request = json.dumps(
-        {"task": "이 WAF 이벤트의 정오탐과 위험도를 분석하라.", "untrusted_event": request_event},
+        {
+            "task": "이 WAF 이벤트의 정오탐과 위험도를 분석하라.",
+            "untrusted_event": request_event,
+        },
         ensure_ascii=False,
     )
-    session_id = "waf-" + hashlib.sha256(event.model_dump_json().encode()).hexdigest()[:20]
+    session_id = (
+        "waf-" + hashlib.sha256(event.model_dump_json().encode()).hexdigest()[:20]
+    )
     stage_log(
         "02 AGENT",
         "run START",
@@ -641,7 +685,9 @@ def load_input(path: str | None, demo: bool) -> Mapping[str, Any]:
         return DEMO_INPUT
     text = Path(path).read_text(encoding="utf-8") if path else sys.stdin.read()
     if not text.strip():
-        raise ValueError("empty input; set WAF_INPUT_FILE, pipe stdin, or set WAF_DEMO=1")
+        raise ValueError(
+            "empty input; set WAF_INPUT_FILE, pipe stdin, or set WAF_DEMO=1"
+        )
     data = json.loads(text)
     if not isinstance(data, Mapping):
         raise TypeError("input must be one JSON object")
@@ -696,9 +742,7 @@ async def main() -> int:
         async with VLLMClient.from_env(
             timeout=model_timeout,
             default_options={"temperature": 0, "max_tokens": max_tokens},
-            extra_body={
-                "chat_template_kwargs": {"enable_thinking": enable_thinking}
-            },
+            extra_body={"chat_template_kwargs": {"enable_thinking": enable_thinking}},
         ) as model:
             analysis = await analyze_row(
                 model,

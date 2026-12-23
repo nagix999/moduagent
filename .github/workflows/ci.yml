@@ -211,5 +211,5 @@ jobs:
           /tmp/moduagent-venv/bin/python -m pip install /tmp/moduagent-wheel/moduagent-*.whl
           cd /tmp
           /tmp/moduagent-venv/bin/python -c \
-            "import moduagent; assert moduagent.__version__ == '0.6.2'"
+            "import moduagent; assert moduagent.__version__ == '0.6.3'"
           /tmp/moduagent-venv/bin/moduagent --help

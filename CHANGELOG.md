@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.6.3
+
+- Added an application-scoped `ExecutionRegistry` for selecting custom
+  execution engines by name in `Agent.create()`. See the offline example in
+  `examples/registered_execution.py` and `docs/execution-architecture.md`.
+- Unified model calls, retries, and finalization across Standard and Plan
+  engines. Direct and composed runtimes now share the same execution loop.
+- Fixed recovery of completed responses so resuming after a failed save can
+  reuse the validated answer without another model call. Replay preserves
+  the original codec input and rejects ambiguous output.
+- Applied the run deadline to initialization and delegation recovery, and
+  aligned response selection for streaming and non-streaming OpenAI-compatible
+  requests.
+- Added standalone WAF log triage and forensics examples.
+
 ## 0.6.2
 
 - Added `ConsoleEventSink` for one-line, Jupyter-friendly Agent progress with

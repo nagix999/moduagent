@@ -7,7 +7,7 @@ provided through environment variables.
 Required runtime:
   python >= 3.10
   pydantic >= 2
-  moduagent == 0.6.2        (not required for WAF_SELF_TEST=true)
+  moduagent == 0.6.3        (not required for WAF_SELF_TEST=true)
 
 Primary environment variables:
   VLLM_MODEL               Model name served by the OpenAI-compatible endpoint.
@@ -226,9 +226,7 @@ class Settings:
                 "Set only one of WAF_INPUT_FILE and WAF_EVENT_JSON"
             )
         if redaction_key_raw and len(redaction_key_raw.encode("utf-8")) < 16:
-            raise ConfigurationError(
-                "WAF_REDACTION_HMAC_KEY must be at least 16 bytes"
-            )
+            raise ConfigurationError("WAF_REDACTION_HMAC_KEY must be at least 16 bytes")
 
         return cls(
             analysis_mode=_env_choice(
@@ -255,9 +253,7 @@ class Settings:
             max_payload_bytes=_env_int(
                 "WAF_MAX_PAYLOAD_BYTES", 1_000_000, minimum=1_024
             ),
-            max_decoded_bytes=_env_int(
-                "WAF_MAX_DECODED_BYTES", 131_072, minimum=1_024
-            ),
+            max_decoded_bytes=_env_int("WAF_MAX_DECODED_BYTES", 131_072, minimum=1_024),
             max_headers=_env_int("WAF_MAX_HEADERS", 100, minimum=1, maximum=1_000),
             max_header_line_chars=_env_int(
                 "WAF_MAX_HEADER_LINE_CHARS", 8_192, minimum=128
@@ -265,9 +261,7 @@ class Settings:
             max_parameters=_env_int(
                 "WAF_MAX_PARAMETERS", 200, minimum=1, maximum=10_000
             ),
-            max_json_depth=_env_int(
-                "WAF_MAX_JSON_DEPTH", 12, minimum=1, maximum=100
-            ),
+            max_json_depth=_env_int("WAF_MAX_JSON_DEPTH", 12, minimum=1, maximum=100),
             max_json_items=_env_int(
                 "WAF_MAX_JSON_ITEMS", 500, minimum=1, maximum=100_000
             ),
@@ -286,12 +280,8 @@ class Settings:
                 minimum=1,
                 maximum=100,
             ),
-            max_prompt_chars=_env_int(
-                "WAF_MAX_PROMPT_CHARS", 80_000, minimum=4_000
-            ),
-            max_scan_chars=_env_int(
-                "WAF_MAX_SCAN_CHARS", 2_000_000, minimum=10_000
-            ),
+            max_prompt_chars=_env_int("WAF_MAX_PROMPT_CHARS", 80_000, minimum=4_000),
+            max_scan_chars=_env_int("WAF_MAX_SCAN_CHARS", 2_000_000, minimum=10_000),
             max_related_events=_env_int(
                 "WAF_MAX_RELATED_EVENTS", 5_000, minimum=0, maximum=100_000
             ),
@@ -320,15 +310,11 @@ class Settings:
             repeated_payload_threshold=_env_int(
                 "WAF_REPEATED_PAYLOAD_THRESHOLD", 5, minimum=2
             ),
-            temperature=_env_float(
-                "WAF_TEMPERATURE", 0.0, minimum=0.0, maximum=2.0
-            ),
+            temperature=_env_float("WAF_TEMPERATURE", 0.0, minimum=0.0, maximum=2.0),
             agent_timeout_seconds=_env_float(
                 "WAF_AGENT_TIMEOUT_SECONDS", 90.0, minimum=1.0
             ),
-            max_model_turns=_env_int(
-                "WAF_MAX_MODEL_TURNS", 4, minimum=1, maximum=32
-            ),
+            max_model_turns=_env_int("WAF_MAX_MODEL_TURNS", 4, minimum=1, maximum=32),
             no_progress_turn_threshold=_env_int(
                 "WAF_NO_PROGRESS_TURN_THRESHOLD", 2, minimum=1, maximum=10
             ),
@@ -344,9 +330,7 @@ class Settings:
             challenger_max_tokens=_env_int(
                 "WAF_CHALLENGER_MAX_TOKENS", 3_072, minimum=256
             ),
-            judge_max_tokens=_env_int(
-                "WAF_JUDGE_MAX_TOKENS", 4_096, minimum=256
-            ),
+            judge_max_tokens=_env_int("WAF_JUDGE_MAX_TOKENS", 4_096, minimum=256),
             human_review_confidence_threshold=_env_float(
                 "WAF_HUMAN_REVIEW_CONFIDENCE_THRESHOLD",
                 0.72,
@@ -541,12 +525,8 @@ class MatchedDataLocalization(StrictModel):
 
 
 class NetworkContext(StrictModel):
-    src_scope: Literal[
-        "private", "public", "loopback", "reserved", "unknown"
-    ]
-    dest_scope: Literal[
-        "private", "public", "loopback", "reserved", "unknown"
-    ]
+    src_scope: Literal["private", "public", "loopback", "reserved", "unknown"]
+    dest_scope: Literal["private", "public", "loopback", "reserved", "unknown"]
     src_port: int = Field(ge=0, le=65_535)
     dest_port: int = Field(ge=0, le=65_535)
 
@@ -601,9 +581,7 @@ class RequestForensicsResult(StrictModel):
 
 
 class DetectionContextResult(StrictModel):
-    signature_alignment: Literal[
-        "strong", "moderate", "weak", "none", "unknown"
-    ]
+    signature_alignment: Literal["strong", "moderate", "weak", "none", "unknown"]
     claimed_attack_families: list[AttackFamily] = Field(default_factory=list)
     observed_attack_families: list[AttackFamily] = Field(default_factory=list)
     matched_data_relevance: Literal[
@@ -614,9 +592,7 @@ class DetectionContextResult(StrictModel):
     supporting_evidence_ids: list[str] = Field(default_factory=list)
     counter_evidence_ids: list[str] = Field(default_factory=list)
     severity_supported_by_request: Literal["yes", "partially", "no", "unknown"]
-    attack_pattern_supported_by_request: Literal[
-        "yes", "partially", "no", "unknown"
-    ]
+    attack_pattern_supported_by_request: Literal["yes", "partially", "no", "unknown"]
     alignment_reason: str
     limitations: list[str] = Field(default_factory=list)
 
@@ -796,8 +772,7 @@ class PreprocessBundle:
 class CorrelationRepository(Protocol):
     """Application boundary: candidates are still re-filtered by the engine."""
 
-    def candidates_for(self, current_event: WafEvent) -> Sequence[WafEvent]:
-        ...
+    def candidates_for(self, current_event: WafEvent) -> Sequence[WafEvent]: ...
 
 
 @dataclass
@@ -833,9 +808,7 @@ SENSITIVE_NAME_FRAGMENTS = {
     "authorization",
     "cookie",
 }
-LONG_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{32,})(?![A-Za-z0-9_-])"
-)
+LONG_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{32,})(?![A-Za-z0-9_-])")
 JWT_RE = re.compile(
     r"(?<![A-Za-z0-9_-])"
     r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
@@ -849,9 +822,7 @@ XML_SECRET_ELEMENT_RE = re.compile(
     r"\b[^>]*>)(.*?)(</\s*(?:password|passwd|pwd|secret|token"
     r"|api[_-]?key|session)\s*>)"
 )
-URL_CREDENTIAL_RE = re.compile(
-    r"(?i)(https?://[^:/@\s]+:)([^@\s/]{1,512})(@)"
-)
+URL_CREDENTIAL_RE = re.compile(r"(?i)(https?://[^:/@\s]+:)([^@\s/]{1,512})(@)")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 SAFE_PATH_COMPONENT_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 BASE64_CANDIDATE_RE = re.compile(
@@ -1016,9 +987,7 @@ def _bounded_value(value: str, settings: Settings) -> str:
     encoded = value.encode("utf-8", errors="replace")
     if len(encoded) <= settings.max_decoded_bytes:
         return value
-    clipped = encoded[: settings.max_decoded_bytes].decode(
-        "utf-8", errors="ignore"
-    )
+    clipped = encoded[: settings.max_decoded_bytes].decode("utf-8", errors="ignore")
     return clipped
 
 
@@ -1042,8 +1011,7 @@ def _try_base64_text(value: str, settings: Settings) -> str | None:
     if not decoded or len(decoded) > settings.max_decoded_bytes:
         return None
     printable = sum(
-        byte in {9, 10, 13} or 32 <= byte <= 126 or byte >= 128
-        for byte in decoded
+        byte in {9, 10, 13} or 32 <= byte <= 126 or byte >= 128 for byte in decoded
     )
     if printable / len(decoded) < 0.85:
         return None
@@ -1067,9 +1035,7 @@ def generate_representations(
         if candidate in seen:
             return
         seen.add(candidate)
-        output.append(
-            Representation(value=candidate, transformations=transformations)
-        )
+        output.append(Representation(value=candidate, transformations=transformations))
 
     raw = _bounded_value(value, settings)
     add(raw, ())
@@ -1271,9 +1237,7 @@ def _parse_multipart(
             "",
         )
         name_match = re.search(r'\bname="([^"]*)"', disposition, re.IGNORECASE)
-        filename_match = re.search(
-            r'\bfilename="([^"]*)"', disposition, re.IGNORECASE
-        )
+        filename_match = re.search(r'\bfilename="([^"]*)"', disposition, re.IGNORECASE)
         name = name_match.group(1) if name_match else "unnamed"
         safe_name = _safe_location_part(name)
         index = name_counts[safe_name]
@@ -1536,9 +1500,7 @@ def parse_http_request(
     request_parts = request_line.split(None, 2)
     if len(request_parts) == 3:
         method, raw_target, http_version = request_parts
-        parse_success = bool(
-            re.fullmatch(r"[A-Za-z!#$%&'*+.^_\x60|~-]{1,32}", method)
-        )
+        parse_success = bool(re.fullmatch(r"[A-Za-z!#$%&'*+.^_\x60|~-]{1,32}", method))
         if not http_version.upper().startswith("HTTP/"):
             warnings.append("request line has an unrecognized HTTP version")
     elif len(request_parts) == 2:
@@ -1998,9 +1960,7 @@ def extract_request_evidence(
     ):
         if scan_budget_exhausted:
             break
-        for representation in generate_representations(
-            location_value.value, settings
-        ):
+        for representation in generate_representations(location_value.value, settings):
             remaining_scan_chars = settings.max_scan_chars - scanned_chars
             if remaining_scan_chars <= 0:
                 scan_budget_exhausted = True
@@ -2039,12 +1999,8 @@ def extract_request_evidence(
                 sensitive=location_value.sensitive,
                 settings=settings,
             )
-            families = list(
-                dict.fromkeys(rule.family for rule, _ in matches)
-            )
-            primitives = [
-                f"{rule.family}:{rule.primitive}" for rule, _ in matches
-            ]
+            families = list(dict.fromkeys(rule.family for rule, _ in matches))
+            primitives = [f"{rule.family}:{rule.primitive}" for rule, _ in matches]
             strongest = max(
                 (rule.confidence for rule, _ in matches),
                 key=lambda strength: _STRENGTH_RANK[strength],
@@ -2061,9 +2017,7 @@ def extract_request_evidence(
                     transformations=list(representation.transformations),
                     primitives=primitives,
                     attack_families=families,
-                    location_confidence=(
-                        "high" if location_value.parsed else "medium"
-                    ),
+                    location_confidence=("high" if location_value.parsed else "medium"),
                     redacted=location_value.sensitive,
                     notes=(
                         "Deterministic primitive extraction; this is evidence, "
@@ -2125,9 +2079,7 @@ def extract_request_evidence(
 @dataclass(frozen=True)
 class _CandidateMatch:
     location_value: LocationValue
-    match_type: Literal[
-        "exact_raw", "exact_parsed", "transformed", "heuristic"
-    ]
+    match_type: Literal["exact_raw", "exact_parsed", "transformed", "heuristic"]
     transformations: tuple[str, ...]
     confidence: LocationConfidence
 
@@ -2191,9 +2143,7 @@ def localize_matched_data(
                 _CandidateMatch(
                     location_value=location_value,
                     match_type=(
-                        "exact_parsed"
-                        if location_value.parsed
-                        else "exact_raw"
+                        "exact_parsed" if location_value.parsed else "exact_raw"
                     ),
                     transformations=(),
                     confidence="high" if location_value.parsed else "medium",
@@ -2201,9 +2151,7 @@ def localize_matched_data(
             )
 
     if not candidates and not scan_budget_exhausted:
-        match_representations = generate_representations(
-            bounded_match, settings
-        )
+        match_representations = generate_representations(bounded_match, settings)
         for location_value in locations:
             found_for_location = False
             location_representations = generate_representations(
@@ -2242,8 +2190,7 @@ def localize_matched_data(
                         )
                         confidence: LocationConfidence = (
                             "high"
-                            if len(transformations) <= 1
-                            and location_value.parsed
+                            if len(transformations) <= 1 and location_value.parsed
                             else "medium"
                         )
                         add_candidate(
@@ -2273,9 +2220,7 @@ def localize_matched_data(
                 scanned_chars += len(scan_text)
                 if len(scan_text) < len(location_value.value):
                     scan_budget_exhausted = True
-                compact_location = _compact_for_heuristic(
-                    scan_text
-                )
+                compact_location = _compact_for_heuristic(scan_text)
                 if compact_match and compact_match in compact_location:
                     add_candidate(
                         _CandidateMatch(
@@ -2329,9 +2274,7 @@ def localize_matched_data(
                 origin="matched_data",
                 location=candidate.location_value.location,
                 raw_excerpt=excerpt if not candidate.transformations else None,
-                normalized_excerpt=(
-                    excerpt if candidate.transformations else None
-                ),
+                normalized_excerpt=(excerpt if candidate.transformations else None),
                 transformations=list(candidate.transformations),
                 location_confidence=candidate.confidence,
                 redacted=sensitive,
@@ -2403,9 +2346,9 @@ def preprocess_event(
     )
     localization, match_evidence, localization_scan_budget_exhausted = (
         localize_matched_data(
-        event.matched_data,
-        locations,
-        settings,
+            event.matched_data,
+            locations,
+            settings,
         )
     )
     all_evidence = [*request_evidence, *match_evidence]
@@ -2415,13 +2358,9 @@ def preprocess_event(
 
     warnings = [*timestamp_warnings, *http.parse_warnings]
     if scan_budget_exhausted:
-        warnings.append(
-            "deterministic primitive scan reached WAF_MAX_SCAN_CHARS"
-        )
+        warnings.append("deterministic primitive scan reached WAF_MAX_SCAN_CHARS")
     if localization_scan_budget_exhausted:
-        warnings.append(
-            "matched_data localization reached WAF_MAX_SCAN_CHARS"
-        )
+        warnings.append("matched_data localization reached WAF_MAX_SCAN_CHARS")
     network = NetworkContext(
         src_scope=_network_scope(event.src_ip),  # type: ignore[arg-type]
         dest_scope=_network_scope(event.dest_ip),  # type: ignore[arg-type]
@@ -2452,9 +2391,7 @@ def preprocess_event(
     )
     detection_input = DetectionInput(
         event_id=event.event_id,
-        waf_vendor=_sanitize_untrusted_text(
-            event.waf_vendor, settings, limit=256
-        ),
+        waf_vendor=_sanitize_untrusted_text(event.waf_vendor, settings, limit=256),
         signature=(
             _sanitize_untrusted_text(event.signature, settings, limit=1_024)
             if event.signature is not None
@@ -2514,7 +2451,9 @@ def _fast_http_host_path(payload: str) -> tuple[str | None, str | None]:
     return host, path
 
 
-def _normalized_path_for_correlation(path: str | None, settings: Settings) -> str | None:
+def _normalized_path_for_correlation(
+    path: str | None, settings: Settings
+) -> str | None:
     if path is None:
         return None
     value = path
@@ -2552,10 +2491,9 @@ def build_correlation_summary(
         candidate, _ = _normalize_event_timestamp(candidate)
         if candidate.event_id in seen_event_ids:
             continue
-        if (
-            candidate.company_name != current_event.company_name
-            or str(candidate.src_ip) != str(current_event.src_ip)
-        ):
+        if candidate.company_name != current_event.company_name or str(
+            candidate.src_ip
+        ) != str(current_event.src_ip):
             discarded += 1
             continue
         if not (start <= candidate.timestamp <= end):
@@ -2585,14 +2523,10 @@ def build_correlation_summary(
                 if sensitive_path in normalized_path:
                     sensitive_hits.add(sensitive_path)
         payload_hashes[
-            hashlib.sha256(
-                event.payload.encode("utf-8", errors="replace")
-            ).hexdigest()
+            hashlib.sha256(event.payload.encode("utf-8", errors="replace")).hexdigest()
         ] += 1
         for pattern in event.attack_pattern[:50]:
-            attack_patterns[
-                _sanitize_untrusted_text(pattern, settings, limit=256)
-            ] += 1
+            attack_patterns[_sanitize_untrusted_text(pattern, settings, limit=256)] += 1
         if event.signature:
             signatures[
                 _sanitize_untrusted_text(event.signature, settings, limit=256)
@@ -2843,15 +2777,15 @@ def should_challenge(
     if forensic.evidence_strength == "low":
         return True
     if detection is not None:
-        if (
-            forensic.request_classification in {"benign", "likely_benign"}
-            and detection.signature_alignment in {"strong", "moderate"}
-        ):
+        if forensic.request_classification in {
+            "benign",
+            "likely_benign",
+        } and detection.signature_alignment in {"strong", "moderate"}:
             return True
-        if (
-            forensic.request_classification in {"malicious", "likely_malicious"}
-            and detection.signature_alignment in {"weak", "none"}
-        ):
+        if forensic.request_classification in {
+            "malicious",
+            "likely_malicious",
+        } and detection.signature_alignment in {"weak", "none"}:
             return True
     if forensic.request_classification in {"benign", "likely_benign"} and any(
         signal.score >= 0.75
@@ -2891,9 +2825,7 @@ def calibrate_confidence(
     detection: DetectionContextResult | None,
     challenge: ChallengerResult | None,
 ) -> tuple[float, list[str]]:
-    score = {"high": 0.84, "medium": 0.70, "low": 0.56}[
-        judge.evidence_strength
-    ]
+    score = {"high": 0.84, "medium": 0.70, "low": 0.56}[judge.evidence_strength]
     factors = [f"evidence_strength={judge.evidence_strength}"]
     malicious_label = judge.request_classification in {
         "malicious",
@@ -2911,20 +2843,24 @@ def calibrate_confidence(
             factors.append("weak WAF/request alignment supports benign classification")
         elif malicious_label and alignment in {"weak", "none"}:
             score -= 0.08
-            factors.append("weak WAF/request alignment contradicts malicious classification")
+            factors.append(
+                "weak WAF/request alignment contradicts malicious classification"
+            )
         elif benign_label and alignment in {"strong", "moderate"}:
             score -= 0.08
-            factors.append("strong WAF/request alignment contradicts benign classification")
+            factors.append(
+                "strong WAF/request alignment contradicts benign classification"
+            )
 
     correlation = judge.correlation_interpretation
-    if (
-        malicious_label and correlation == "supports_malicious"
-    ) or (benign_label and correlation == "supports_benign"):
+    if (malicious_label and correlation == "supports_malicious") or (
+        benign_label and correlation == "supports_benign"
+    ):
         score += 0.05
         factors.append("correlation supports the selected classification")
-    elif (
-        malicious_label and correlation == "supports_benign"
-    ) or (benign_label and correlation == "supports_malicious"):
+    elif (malicious_label and correlation == "supports_benign") or (
+        benign_label and correlation == "supports_malicious"
+    ):
         score -= 0.12
         factors.append("correlation contradicts the selected classification")
     elif correlation == "insufficient":
@@ -2962,9 +2898,7 @@ def create_final_analysis(
     judge: JudgeResult,
     settings: Settings,
 ) -> FinalWafAnalysis:
-    confidence, confidence_factors = calibrate_confidence(
-        judge, detection, challenge
-    )
+    confidence, confidence_factors = calibrate_confidence(judge, detection, challenge)
     limitations = list(judge.limitations)
     limitations.append(
         "confidence_score is a rule-based calibration aid, not an empirical probability"
@@ -2982,9 +2916,7 @@ def create_final_analysis(
         executed_mode=executed_mode,
         challenger_used=challenge is not None,
         request_classification=judge.request_classification,
-        detection_verdict=_detection_verdict(
-            judge.request_classification
-        ),  # type: ignore[arg-type]
+        detection_verdict=_detection_verdict(judge.request_classification),  # type: ignore[arg-type]
         enforcement_outcome=_enforcement_outcome(
             judge.request_classification,
             event.waf_action,
@@ -3146,7 +3078,7 @@ async def open_model_client(settings: Settings) -> Any:
         from moduagent import OllamaClient, VLLMClient
     except ImportError as exc:
         raise ConfigurationError(
-            'moduagent is required; install "moduagent==0.6.2"'
+            'moduagent is required; install "moduagent==0.6.3"'
         ) from exc
 
     default_options = {"temperature": settings.temperature}
@@ -3174,9 +3106,7 @@ async def open_model_client(settings: Settings) -> Any:
                 default_options=default_options,
             )
         except Exception as exc:
-            raise ConfigurationError(
-                "Ollama model configuration is invalid"
-            ) from exc
+            raise ConfigurationError("Ollama model configuration is invalid") from exc
 
     async with client as opened_client:
         yield opened_client
@@ -3195,7 +3125,7 @@ def _build_agent(
         from moduagent import Agent, RetryConfig, RunLimits
     except ImportError as exc:
         raise ConfigurationError(
-            'moduagent is required; install "moduagent==0.6.2"'
+            'moduagent is required; install "moduagent==0.6.3"'
         ) from exc
 
     return Agent.create(
@@ -3209,9 +3139,7 @@ def _build_agent(
             max_tool_calls=0,
             max_model_turns=settings.max_model_turns,
             timeout_seconds=settings.agent_timeout_seconds,
-            no_progress_model_turn_threshold=(
-                settings.no_progress_turn_threshold
-            ),
+            no_progress_model_turn_threshold=(settings.no_progress_turn_threshold),
         ),
         retry=RetryConfig(max_attempts=settings.model_retry_attempts),
         model_options={
@@ -3263,9 +3191,7 @@ async def run_reasoning_pipeline(
     request_evidence_ids = {
         item.evidence_id for item in bundle.forensics_input.request_evidence
     }
-    package_evidence_ids = {
-        item.evidence_id for item in bundle.package.evidence
-    }
+    package_evidence_ids = {item.evidence_id for item in bundle.package.evidence}
     all_evidence_ids = {item.evidence_id for item in catalog}
 
     async with open_model_client(settings) as model:
@@ -3279,9 +3205,7 @@ async def run_reasoning_pipeline(
         )
         forensic_coroutine = _ask_agent(
             forensic_agent,
-            payload=_model_payload(
-                "forensics_input", bundle.forensics_input, settings
-            ),
+            payload=_model_payload("forensics_input", bundle.forensics_input, settings),
             session_id=_session_id(event.event_id, "forensics"),
             role="forensics",
         )
@@ -3331,10 +3255,7 @@ async def run_reasoning_pipeline(
         challenge_required = settings.analysis_mode == "DEEP" or (
             (
                 settings.analysis_mode == "AUTO"
-                or (
-                    settings.analysis_mode == "STANDARD"
-                    and settings.auto_escalate
-                )
+                or (settings.analysis_mode == "STANDARD" and settings.auto_escalate)
             )
             and should_challenge(forensic, detection, correlation)
         )
@@ -3355,9 +3276,7 @@ async def run_reasoning_pipeline(
             )
             challenge = await _ask_agent(
                 challenger_agent,
-                payload=_model_payload(
-                    "challenger_input", challenger_input, settings
-                ),
+                payload=_model_payload("challenger_input", challenger_input, settings),
                 session_id=_session_id(event.event_id, "challenger"),
                 role="challenger",
             )
@@ -3420,13 +3339,11 @@ async def analyze_waf_event(
         repository,
         settings,
     )
-    forensic, detection, challenge, judge, executed_mode = (
-        await run_reasoning_pipeline(
-            event=event,
-            bundle=bundle,
-            correlation=correlation,
-            settings=settings,
-        )
+    forensic, detection, challenge, judge, executed_mode = await run_reasoning_pipeline(
+        event=event,
+        bundle=bundle,
+        correlation=correlation,
+        settings=settings,
     )
     final = create_final_analysis(
         event=event,
@@ -3553,9 +3470,7 @@ def load_input_events(settings: Settings) -> tuple[WafEvent, list[WafEvent]]:
     event_json = os.getenv("WAF_EVENT_JSON")
     if event_json is not None:
         if _utf8_size(event_json) > settings.max_input_file_bytes:
-            raise InputLimitError(
-                "WAF_EVENT_JSON exceeds WAF_MAX_INPUT_FILE_BYTES"
-            )
+            raise InputLimitError("WAF_EVENT_JSON exceeds WAF_MAX_INPUT_FILE_BYTES")
         primary_raw = _parse_json_or_jsonl(
             event_json,
             source="WAF_EVENT_JSON",
@@ -3572,9 +3487,7 @@ def load_input_events(settings: Settings) -> tuple[WafEvent, list[WafEvent]]:
             )
         stdin_text = sys.stdin.read(settings.max_input_file_bytes + 1)
         if _utf8_size(stdin_text) > settings.max_input_file_bytes:
-            raise InputLimitError(
-                "stdin input exceeds WAF_MAX_INPUT_FILE_BYTES"
-            )
+            raise InputLimitError("stdin input exceeds WAF_MAX_INPUT_FILE_BYTES")
         primary_raw = _parse_json_or_jsonl(stdin_text, source="stdin")
 
     event_object, embedded_related = _split_primary_input(primary_raw)
@@ -3594,9 +3507,7 @@ def load_input_events(settings: Settings) -> tuple[WafEvent, list[WafEvent]]:
     current_event = _validate_event_object(event_object, label="current event")
     related_events: list[WafEvent] = []
     for index, value in enumerate(related_objects):
-        related_event = _validate_event_object(
-            value, label=f"related event {index}"
-        )
+        related_event = _validate_event_object(value, label=f"related event {index}")
         if _utf8_size(related_event.payload) > settings.max_payload_bytes:
             raise InputLimitError(
                 f"related event {index} payload exceeds "
@@ -3732,9 +3643,7 @@ def run_self_tests(settings: Settings) -> Mapping[str, Any]:
         for hit in benign_bundle.package.primitive_hits
         if hit.family == "sql_injection"
     ]
-    assert sql_hits and all(
-        hit.confidence == "keyword_only" for hit in sql_hits
-    )
+    assert sql_hits and all(hit.confidence == "keyword_only" for hit in sql_hits)
     tests.append("secret redaction and keyword-only SQL distinction")
 
     forensics_keys = set(benign_bundle.forensics_input.model_dump())
@@ -3760,10 +3669,7 @@ def run_self_tests(settings: Settings) -> Mapping[str, Any]:
     same_actor_event = _self_test_event(
         event_id="EVT-003",
         timestamp="2026-09-02T11:59:30Z",
-        payload=(
-            "GET /.env HTTP/1.1\r\n"
-            "Host: app.example.test\r\n\r\n"
-        ),
+        payload=("GET /.env HTTP/1.1\r\nHost: app.example.test\r\n\r\n"),
     )
     other_tenant_event = _self_test_event(
         event_id="EVT-004",
@@ -3858,9 +3764,7 @@ async def analyze_in_notebook(
     if env is not None:
         for key, value in env.items():
             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) is None:
-                raise ConfigurationError(
-                    f"invalid environment variable name: {key!r}"
-                )
+                raise ConfigurationError(f"invalid environment variable name: {key!r}")
             os.environ[key] = str(value)
 
     settings = Settings.from_env(validate_input_source=False)
