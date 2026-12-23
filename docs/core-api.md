@@ -1,11 +1,11 @@
 # ModuAgent Core API
 
-이 문서는 0.8에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
+이 문서는 0.11에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
 
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.10.0
+python -m pip install moduagent==0.11.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -47,6 +47,57 @@ asyncio.run(main())
 
 `tool`은 `function_tool`의 짧은 별칭이며 동작과 안전 기본값이 같습니다. `idempotent`, `repair_safe`, timeout과 오류 분류를 함수 이름이나 구현에서 추론하지 않으므로 필요한 항목은 사용자가 명시해야 합니다.
 
+### 일괄 실행과 텍스트 스트리밍
+
+독립적인 입력을 한 번에 처리하려면 `run_many()`를 사용하세요.
+[오프라인 예제](../examples/batch_and_stream.py)는 모델 서버 없이 실행됩니다.
+
+```python
+results = await agent.run_many(
+    ["주문 A 조회", "주문 B 조회"],
+    max_concurrency=2,
+    session_ids=["order-a", "order-b"],
+)
+for result in results:
+    if result.approval_id:
+        print(result.run_id, result.approval_id)
+    elif result.error_summary:
+        print(result.explain(), result.recovery_action)
+    else:
+        print(result.unwrap())
+```
+
+- 입력은 문자열 목록이나 튜플입니다. 실행 전에 전체 입력을 확인합니다.
+  결과는 입력 순서대로 반환하며 개별 요청이 실패해도 다른 결과를 받을 수 있습니다.
+- 세션 ID를 생략하면 입력마다 새 세션을 만들고 `result.session_id`에 담습니다.
+  여러 요청이 같은 대화를 이어 가야 한다면 같은 세션에서 `run()`을 순서대로 호출하세요.
+- `max_concurrency`의 기본값은 4입니다. 동시에 진행할 실행 수를 제한하며
+  모델 호출 횟수와 비용 한도는 각 실행에 적용됩니다. 호출 취소 시 작업을 정리하지만
+  외부 서비스가 이미 처리한 변경은 취소되지 않습니다.
+- 같은 모델 클라이언트와 도구를 사용하므로 동시 실행을 지원하는지 확인하세요.
+  순차 처리가 필요하면 `max_concurrency=1`로 설정합니다.
+
+공개 답변만 필요할 때는 다음처럼 문자열을 받습니다.
+
+```python
+async for chunk in agent.stream_text("처리 결과를 알려 주세요."):
+    print(chunk, end="", flush=True)
+```
+
+`stream_visibility="all"`이어도 내부 단계와 초안을 제외합니다. 검증 완료 전까지
+표시가 지연될 수 있습니다. 스트리밍을 지원하지 않는 모델은 승인된 응답을 한 번에
+반환합니다. 구조화 출력은 공개 JSON 문자열로 전달합니다. 객체가 필요하면
+`ask()`를 사용하세요. 실패하거나 승인 대기 상태가 되면 `AgentRunError`가 발생합니다.
+`recovery_action`, `approval_id`, `validation_action`, `validation_code`를 확인하거나
+`stream()`으로 종료 이벤트를 직접 처리하세요.
+
+### 스키마 재사용
+
+기본 Pydantic 출력과 Plan 단계 결과의 스키마를 재사용하고 모델 요청마다 복사합니다.
+모델을 다시 빌드하면 다음 호출에서 스키마를 새로 생성합니다. 호출마다 바뀌는 출력
+계약은 사용자 정의 코덱으로 제공하세요. 답변과 도구 실행 결과는 이 캐시에 저장하지 않습니다.
+[반복 실행 벤치마크](../benchmarks/structured_output.py)는 외부 모델 호출 시간을 제외합니다.
+
 ### 조립 규칙
 
 `Agent.create()`의 입력은 다음 기존 객체로 결정적으로 변환됩니다.
@@ -63,6 +114,7 @@ asyncio.run(main())
 | `memory=policy` | `ConversationMemoryPolicy`로 전달 |
 | `conversation_store=store` | 대화 저장소로 전달 |
 | `checkpoint_store=store` | 중단 및 재개용 체크포인트 저장소로 전달 |
+| `execution_policy` | 모델 및 도구 검사와 승인 대기 정책 |
 | `event_sink=sink`, `diagnostic_sink=sink` | 실행 이벤트와 실패 진단 sink로 전달 |
 | `diagnostic_timeout_seconds`, `diagnostic_max_pending_deliveries` | 진단 sink 전달의 시간과 대기열 상한 설정 |
 | `tool_authorizer=authorizer` | 모든 Tool 실행 전 애플리케이션 인가를 적용 |

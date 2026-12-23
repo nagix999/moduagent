@@ -7,7 +7,7 @@ provided through environment variables.
 Required runtime:
   python >= 3.10
   pydantic >= 2
-  moduagent == 0.10.0        (not required for WAF_SELF_TEST=true)
+  moduagent == 0.11.0        (not required for WAF_SELF_TEST=true)
 
 Primary environment variables:
   VLLM_MODEL               Model name served by the OpenAI-compatible endpoint.
@@ -3078,7 +3078,7 @@ async def open_model_client(settings: Settings) -> Any:
         from moduagent import OllamaClient, VLLMClient
     except ImportError as exc:
         raise ConfigurationError(
-            'moduagent is required; install "moduagent==0.10.0"'
+            'moduagent is required; install "moduagent==0.11.0"'
         ) from exc
 
     default_options = {"temperature": settings.temperature}
@@ -3125,7 +3125,7 @@ def _build_agent(
         from moduagent import Agent, RetryConfig, RunLimits
     except ImportError as exc:
         raise ConfigurationError(
-            'moduagent is required; install "moduagent==0.10.0"'
+            'moduagent is required; install "moduagent==0.11.0"'
         ) from exc
 
     return Agent.create(

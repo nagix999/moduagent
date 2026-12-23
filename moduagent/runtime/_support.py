@@ -799,6 +799,7 @@ class _RuntimeSupport(ABC):
             }
         return AgentResult(
             run_id=context.run_id,
+            session_id=context.request.session_id,
             output=output,
             messages=tuple(
                 message

@@ -4,13 +4,15 @@ import hashlib
 import inspect
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from contextlib import aclosing
 from dataclasses import fields
 from types import MappingProxyType
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from moduagent._batch import run_batch
 from moduagent.composition import (
     AgentSpec,
     ExecutionProfile,
@@ -28,6 +30,7 @@ from moduagent.decision import DecisionPolicy, LLMPlanGenerator
 from moduagent.errors import ConfigurationError
 from moduagent.execution import ExecutionEngine, ExecutionRegistry
 from moduagent.memory import ConversationMemoryPolicy
+from moduagent.messages import MessageRole
 from moduagent.models import ModelClient
 from moduagent.observability import DiagnosticSink, EventSink
 from moduagent.output import OutputCodec, PydanticOutputCodec
@@ -45,7 +48,7 @@ from moduagent.profiles import (
     RuntimeProfile,
     RuntimeValidationContext,
 )
-from moduagent.runtime import AgentEvent, AgentResult, RunRequest, RunStatus
+from moduagent.runtime import AgentEvent, AgentResult, EventType, RunRequest, RunStatus
 from moduagent.skills import SkillLimits, SkillRegistry, SkillSelector
 from moduagent.tools import (
     Tool,
@@ -392,6 +395,27 @@ class Agent:
         )
         return await self.runtime.execute(request)
 
+    async def run_many(
+        self,
+        texts: Sequence[str],
+        *,
+        max_concurrency: int = 4,
+        session_ids: Sequence[str] | None = None,
+        user_context: Mapping[str, Any] | None = None,
+    ) -> list[AgentResult]:
+        """Run independent inputs with bounded concurrency, preserving input order.
+
+        Each run has its own limits and session. Inspect individual results for
+        failure or approval. Cancellation waits for active workers to unwind.
+        """
+        return await run_batch(
+            self.run,
+            texts,
+            max_concurrency=max_concurrency,
+            session_ids=session_ids,
+            user_context=user_context,
+        )
+
     async def ask(
         self,
         text: str,
@@ -434,6 +458,54 @@ class Agent:
             skill_mode=skill_mode,
         )
         return self.runtime.stream(request, include_internal=include_internal)
+
+    async def stream_text(
+        self,
+        text: str,
+        *,
+        session_id: str | None = None,
+        user_context: Mapping[str, Any] | None = None,
+        skills: Iterable[str] = (),
+        skill_mode: str | None = None,
+    ) -> AsyncIterator[str]:
+        """Yield only public answer text. Raise AgentRunError on a non-success."""
+        events = self.stream(
+            text,
+            session_id=session_id,
+            user_context=user_context,
+            skills=skills,
+            skill_mode=skill_mode,
+            include_internal=False,
+        )
+        emitted = False
+        async with aclosing(events):
+            async for event in events:
+                if event.type in {EventType.MODEL_DELTA, EventType.FINAL_DELTA}:
+                    chunk = event.data["delta"]
+                    if chunk:
+                        emitted = True
+                        yield chunk
+                    continue
+                result = event.data.get("result")
+                if not isinstance(result, AgentResult):
+                    continue
+                result.raise_for_error()
+                if not emitted:
+                    # Clients without streaming support may only return the
+                    # accepted message. Preserve its canonical structured JSON.
+                    if (
+                        result.messages
+                        and result.messages[-1].role is MessageRole.ASSISTANT
+                    ):
+                        content = result.messages[-1].content
+                    elif isinstance(result.output, str):
+                        content = result.output
+                    else:
+                        raise TypeError("this engine has no public text output")
+                    if content:
+                        yield content
+                return
+        raise RuntimeError("stream ended without a terminal result")
 
     def stream_all(
         self,

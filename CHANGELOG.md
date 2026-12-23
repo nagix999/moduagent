@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.11.0
+
+- Add `Agent.run_many()` for ordered, bounded concurrent execution in separate
+  sessions. Expose the actual session ID on each result for follow-up and resume.
+- Add `Agent.stream_text()` for public text and structured JSON, including
+  non-streaming models. Surface approval IDs and validation decisions on errors.
+- Reuse Pydantic output and Plan step schemas while isolating mutable request
+  data. Avoid copying events that are already internal.
+- Add an offline structured-output benchmark and batch/stream example.
+
 ## 0.10.0
 
 - Pause Standard and Plan before a protected tool batch. Resume the exact calls
