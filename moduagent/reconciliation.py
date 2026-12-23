@@ -3,8 +3,15 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
+from typing import Protocol
 
-from moduagent.runtime.context import AgentResult
+
+class _ReconciliationSource(Protocol):
+    @property
+    def recovery_action(self) -> str | None: ...
+
+    @property
+    def reconciliation_keys(self) -> tuple[str, ...]: ...
 
 
 class ToolOutcome(str, Enum):
@@ -20,7 +27,7 @@ class OutcomeCheck:
 
 
 async def check_tool_outcomes(
-    result: AgentResult, lookup: Callable[[str], Awaitable[ToolOutcome]]
+    result: _ReconciliationSource, lookup: Callable[[str], Awaitable[ToolOutcome]]
 ) -> tuple[OutcomeCheck, ...]:
     """Query candidate operations without changing a run or retrying any tool."""
     if result.recovery_action != "RECONCILE" or not result.reconciliation_keys:

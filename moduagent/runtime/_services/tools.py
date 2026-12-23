@@ -250,6 +250,7 @@ class ToolService:
         return ToolExecutionContext(
             run_id=context.run.run_id,
             _batch_index=batch,
+            _on_invoke=lambda: context.run.count_tools("tool_invocations"),
             _reviewed="_moduagent_pending_approval" in context.run.policy_state,
             _before_invoke=self.lease.refresh if self.lease is not None else None,
             session_id=context.run.request.session_id,
@@ -289,7 +290,11 @@ class ToolService:
             raise ToolInvocationError("duplicate tool call IDs in one batch")
         policy = context.result_contract.policy
         if policy is not None:
-            await policy.check(context.run, "before_tools", calls, "act")
+            try:
+                await policy.check(context.run, "before_tools", calls, "act")
+            except Exception:
+                context.run.count_tools("tool_rejected", len(calls))
+                raise
         tool_context = self._execution_context(context, calls)
         if tool_context._reviewed:
             try:
@@ -297,8 +302,10 @@ class ToolService:
                     deepcopy(calls), tool_context
                 )
             except PermissionError:
+                context.run.count_tools("tool_rejected", len(calls))
                 raise ApprovalError("approval_unauthorized") from None
             except Exception:
+                context.run.count_tools("tool_rejected", len(calls))
                 raise ApprovalError("approval_mismatch") from None
         capabilities = context.model_capabilities
         parallel = bool(
@@ -390,6 +397,13 @@ class ToolService:
             await self._queue_tool_execution_failure(context, calls)
             raise error
         outcome = self._apply_skill_resource_limits(context, outcome)
+        for result in outcome.results:
+            if result.success:
+                context.run.count_tools("tool_successes")
+            elif result.attempts:
+                context.run.count_tools("tool_failures")
+            else:
+                context.run.count_tools("tool_rejected")
         if policy is not None:
             await policy.check(context.run, "after_tools", outcome.results, "act")
         context.result_contract.after_batch(context.run, outcome)

@@ -906,6 +906,14 @@ class InMemoryCheckpointStore:
         snapshot = await self.load_snapshot(run_id)
         return None if snapshot is None else RunCheckpoint.from_snapshot(snapshot)
 
+    async def peek_snapshot(self, run_id: str) -> RunSnapshot | None:
+        _validate_identifier(run_id, "run_id")
+        async with self._lock:
+            if self._expired(run_id):
+                return None
+            payload = self._snapshots.get(run_id) or self._legacy_payloads.get(run_id)
+            return _snapshot_from_json(payload) if payload is not None else None
+
     async def load_snapshot(self, run_id: str) -> RunSnapshot | None:
         _validate_identifier(run_id, "run_id")
         async with self._lock:
@@ -1067,6 +1075,14 @@ class RedisCheckpointStore:
     async def load(self, run_id: str) -> RunCheckpoint | None:
         snapshot = await self.load_snapshot(run_id)
         return None if snapshot is None else RunCheckpoint.from_snapshot(snapshot)
+
+    async def peek_snapshot(self, run_id: str) -> RunSnapshot | None:
+        _validate_identifier(run_id, "run_id")
+        for key in (self._v5_key, self._v4_key, self._legacy_key):
+            data = await _call(self._client.get, key(run_id))
+            if data is not None:
+                return _snapshot_from_json(data)
+        return None
 
     async def load_snapshot(self, run_id: str) -> RunSnapshot | None:
         _validate_identifier(run_id, "run_id")

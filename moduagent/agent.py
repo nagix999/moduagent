@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from moduagent.run_state import RunStatusView
 from moduagent._batch import iter_batch, run_batch
 from moduagent.composition import (
     AgentSpec,
@@ -560,6 +561,26 @@ class Agent:
             skill_mode=skill_mode,
             include_internal=True,
         )
+
+    async def get_run_status(
+        self,
+        run_id: str,
+        *,
+        session_id: str,
+        user_context: Mapping[str, Any] | None = None,
+    ) -> RunStatusView:
+        """Inspect a retained checkpoint without advancing or claiming the run."""
+        if not all(
+            isinstance(key, str) and key.strip() for key in (run_id, session_id)
+        ):
+            raise ValueError("run_id and session_id are required")
+        request = RunRequest(
+            input="",
+            session_id=session_id,
+            resume_run_id=run_id,
+            user_context=dict(user_context or {}),
+        )
+        return await self.runtime.get_run_status(request)
 
     async def resume(
         self,

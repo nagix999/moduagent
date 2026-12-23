@@ -96,6 +96,7 @@ def _scoped_tool_context(
         tool_call_id=call.id,
         attempt=1,
         _before_invoke=None,
+        _on_invoke=None,
     )
 
 
@@ -729,6 +730,8 @@ class ToolRuntime:
             if context._reviewed and _review_json(arguments) != reviewed:
                 raise ValueError("reviewed arguments changed")
             try:
+                if context._on_invoke is not None:
+                    context._on_invoke()
                 invocation = self._invoke_tool(tool, arguments, attempt_context)
                 value = (
                     await asyncio.wait_for(invocation, timeout=timeout)

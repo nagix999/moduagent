@@ -115,6 +115,9 @@ class ToolExecutionContext(Mapping[str, Any]):
     trusted_identity: ToolExecutionIdentity | None = None
     _reviewed: bool = field(default=False, repr=False, compare=False)
     _batch_index: int | None = field(default=None, repr=False)
+    _on_invoke: Callable[[], None] | None = field(
+        default=None, repr=False, compare=False
+    )
     _before_invoke: Callable[[], Awaitable[None]] | None = field(
         default=None, repr=False, compare=False
     )
