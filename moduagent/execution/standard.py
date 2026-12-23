@@ -415,6 +415,9 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                     yield await self._finalize(context, state, services, output_schema)
                     return
                 if decision.final_output is not None:
+                    await context.result_contract.validate(
+                        context.run, decision.final_output
+                    )
                     # A policy-owned result need not be reproducible from model text.
                     state.phase = StandardExecutionPhase.DONE
                     context.run.metadata["_moduagent_resume_safety"] = "manual_required"
@@ -624,6 +627,7 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
         # the draft ephemeral, even when interruption cleanup saves the input.
         response = turn.response
         output = services.decode_output(context, response)
+        await context.result_contract.validate(context.run, output)
         content = response.message.content
         has_calls = bool(response.tool_calls or response.message.tool_calls)
         if message is not None and not has_calls:

@@ -21,6 +21,7 @@ from moduagent.messages import FinishReason, Message, MessageRole
 from moduagent.models import ModelClient
 from moduagent.observability import DiagnosticReporter, EventSink, mask_sensitive
 from moduagent.output import OutputCodec
+from moduagent.output.validation import ResultContract
 from moduagent.persistence import (
     CheckpointStore,
     ConversationStore,
@@ -69,6 +70,7 @@ class _RuntimeSupport(ABC):
         tool_executor: ToolExecutor,
         conversation_store: ConversationStore,
         output_codec: OutputCodec,
+        result_contract: ResultContract = ResultContract(),
         event_sink: EventSink,
         diagnostic_reporter: DiagnosticReporter | None = None,
         checkpoint_store: CheckpointStore | None = None,
@@ -83,6 +85,7 @@ class _RuntimeSupport(ABC):
         self.tool_executor = tool_executor
         self.conversation_store = conversation_store
         self.output_codec = output_codec
+        self._result_contract = result_contract
         self.event_sink = event_sink
         self.diagnostic_reporter = diagnostic_reporter
         self.checkpoint_store = checkpoint_store
@@ -130,6 +133,10 @@ class _RuntimeSupport(ABC):
         spec.setdefault("state_version", engine.state_version)
         spec.setdefault("retain_terminal_checkpoint", engine.retain_terminal_checkpoint)
         self.resolved_spec = spec
+
+    @property
+    def result_contract(self) -> ResultContract:
+        return self._result_contract
 
     @abstractmethod
     def _run(
@@ -224,7 +231,13 @@ class _RuntimeSupport(ABC):
             key: value
             for key, value in result.metadata.items()
             if key
-            in {"agent", "plan_usage", "skill_usage", "error_summary", "recovery_action"}
+            in {
+                "agent",
+                "plan_usage",
+                "skill_usage",
+                "error_summary",
+                "recovery_action",
+            }
         }
         projected = replace(
             result,

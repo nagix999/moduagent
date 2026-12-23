@@ -1462,3 +1462,35 @@ def test_step_validate_checkpoint_resumes_without_repeating_act() -> None:
         assert result.metadata["plan_usage"]["committed_steps"] == 1
 
     asyncio.run(scenario())
+
+
+def test_plan_rejects_business_result_before_final_answer_is_saved() -> None:
+    from moduagent import ResultValidator
+
+    async def scenario():
+        step = PlanStep(
+            step_id="inspect",
+            objective="inspect",
+            completion_criteria=["verified"],
+        )
+        fact = _step_result("inspect", fact="5", evidence="verified")
+        model = CompleteScriptedModel(
+            [
+                ModelResponse(Message.assistant(fact)),
+                ModelResponse(Message.assistant("wrong")),
+            ]
+        )
+        store = InMemoryConversationStore()
+        agent = Agent(
+            config=AgentConfig("checked", "Answer."),
+            model=model,
+            decision_policy=PlanAndExecutePolicy(StaticPlanGenerator([step])),
+            validators=[ResultValidator("total", "1", lambda value, ctx: value == "5")],
+            conversation_store=store,
+        )
+        result = await agent.run("Q", session_id="s")
+        assert result.error_summary["code"] == "result_rejected"
+        assert result.output is None
+        assert [m.content for m in await store.load("s")] == ["Q"]
+
+    asyncio.run(scenario())

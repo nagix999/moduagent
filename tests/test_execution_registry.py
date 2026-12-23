@@ -230,3 +230,16 @@ def test_deadline_stops_engine_while_stream_consumer_is_paused(example):
         assert remaining[0].data["result"].finish_reason is FinishReason.TIMEOUT
 
     asyncio.run(scenario())
+
+
+def test_custom_engine_cannot_silently_bypass_result_checks(example):
+    from moduagent import ResultValidator
+
+    registry = ExecutionRegistry()
+    registry.register("word-count", example["WordCountEngine"])
+    with pytest.raises(ConfigurationError, match="Standard or Plan"):
+        _agent(
+            example,
+            registry,
+            validators=[ResultValidator("rule", "1", lambda value, ctx: True)],
+        )

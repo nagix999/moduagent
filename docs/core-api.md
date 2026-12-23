@@ -1,11 +1,11 @@
 # ModuAgent Core API
 
-이 문서는 0.5에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
+이 문서는 0.7에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
 
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.6.4
+python -m pip install moduagent==0.7.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -295,6 +295,73 @@ agent = Agent(
 ```
 
 Tool 선택 요청에는 Tool schema만, 최종화 요청에는 출력 schema만 전달합니다. vLLM에서 Tool Calling과 구조화 출력 schema가 같은 요청에서 충돌하지 않도록 두 경계를 분리합니다.
+
+## 업무 결과 검증
+
+출력 형식이 맞아도 실제 조회 건수와 답변이 다를 수 있습니다.
+Standard와 Plan에서 `requirements`로 필수 도구를 지정하고 `validators`로
+답변을 업무 기록과 대조할 수 있습니다. 두 설정 모두 선택 사항입니다.
+
+다음 예제에서는 애플리케이션이 한 요청에 대해 확정한 재고를 사용합니다.
+`model`은 앞에서 만든 모델 클라이언트입니다.
+
+```python
+from pydantic import BaseModel
+from moduagent import Agent, ResultValidator, ToolCalledExactlyOnce, tool
+
+
+class Inventory(BaseModel):
+    count: int
+
+
+def inventory_agent(model, confirmed_count: int):
+    @tool(idempotent=True, side_effect_level="read")
+    async def read_inventory() -> int:
+        """Read the confirmed stock for this item."""
+        return confirmed_count
+
+    def matches_inventory(answer, context):
+        return answer.count == confirmed_count
+
+    return Agent.create(
+        model=model,
+        instructions="read_inventory를 한 번 호출하고 조회한 수량을 반환하세요.",
+        tools=[read_inventory],
+        output=Inventory,
+        requirements=[ToolCalledExactlyOnce("read_inventory")],
+        validators=[ResultValidator("inventory", "1", matches_inventory)],
+    )
+```
+
+- `ToolCalledExactlyOnce`는 실행 하나에서 해당 도구의 논리적 호출이 한 번이고
+  성공했는지 확인합니다. 같은 묶음의 중복 요청은 실행 전에 거절하고, 다음 묶음의
+  중복 호출도 차단합니다. 도구 내부의 재시도나 외부 쓰기까지 한 번으로 보장하지는 않습니다.
+- 검증 함수는 디코딩한 출력의 복사본과 `ResultValidationContext`를 받습니다.
+  `run_id`, `session_id`, `input`, 성공한 도구 이름 목록인 `successful_tools`를
+  제공합니다. 공개 trace를 꺼도 동작합니다. 실제 조회값은 애플리케이션이 실행별로
+  보관한 근거와 비교하세요. 여러 요청이 하나의 전역 변수를 공유하면 안 됩니다.
+- 동기 함수와 비동기 함수 모두 등록 순서대로 실행하며 `True`만 통과합니다.
+  전체 실행 제한 시간을 적용합니다. 동기 함수는 시간 초과 후에도 스레드에서
+  계속 실행될 수 있으므로 검증 과정에서 외부 상태를 변경하지 마세요.
+- 검증 규칙이나 판단 기준이 바뀌면 `version`을 변경하세요. 함수 본문이나
+  클로저 값은 자동 비교하지 않습니다. 식별자와 버전은 공개 설정이므로 비밀값을
+  넣지 마세요. 이미 승인된 응답은 같은 구성으로 재개할 때 검증 함수를 다시
+  실행하지 않습니다. 외부 근거는 실행별로 고정하고 변경된 근거에는 새 실행을 사용하세요.
+
+| `error_summary["code"]` | 실패 원인 |
+| --- | --- |
+| `tool_requirement_failed` | 필수 도구 호출 누락, 실패 또는 중복 |
+| `result_rejected` | 검증 함수가 `False`를 반환 |
+| `validator_error` | 검증 함수가 예외를 발생시키거나 불리언 이외의 값을 반환 |
+
+검증에 실패하면 공개 스트림과 대화 기록에 답변을 남기지 않고 `RUN_FAILED`로
+종료합니다. 입력과 내부 진단 기록은 남을 수 있습니다. 이미 수행한 도구의 변경은
+자동으로 취소되지 않습니다. [복구 지침](operations.md)에 따라 처리하세요.
+사용자 정의 실행 엔진은 이 검증 시점을 보장할 수 없어 검증 설정을 지정하면
+구성 단계에서 거절합니다.
+
+전체 예시는 [WAF 분석](../examples/triage_waf_logs.py)과
+[RAG 인덱스 관리](../examples/14_rag_index_manager/agent.py)에서 확인할 수 있습니다.
 
 ## 대화와 스트리밍
 

@@ -35,6 +35,11 @@ from moduagent.execution.base import EngineOutcome
 from moduagent.memory import ConversationMemoryOverflowError, MemoryIntegrityError
 from moduagent.messages import FinishReason
 from moduagent.models import ModelOutputIncompleteError, classify_model_error
+from moduagent.output.validation import (
+    ResultRejectedError,
+    ToolRequirementError,
+    ValidatorExecutionError,
+)
 from moduagent.runtime.context import RunContext, RunStatus
 from moduagent.runtime.metadata import is_runtime_owned_metadata_key
 from moduagent.runtime.model_guard import (
@@ -149,6 +154,20 @@ _EXCEPTION_KINDS = (
             "operation",
             retryable=True,
         ),
+    ),
+    (
+        ToolRequirementError,
+        ExceptionDetails(
+            "result_validation", "tool_requirement_failed", "output", "require"
+        ),
+    ),
+    (
+        ResultRejectedError,
+        ExceptionDetails("result_validation", "result_rejected", "output", "validate"),
+    ),
+    (
+        ValidatorExecutionError,
+        ExceptionDetails("result_validation", "validator_error", "output", "validate"),
     ),
     (
         OutputValidationError,

@@ -30,6 +30,7 @@ def record_answer(context: EngineContext, response: ModelResponse) -> None:
 
 
 def replay_answer(context: EngineContext, content: str) -> ModelResponse:
+    context.result_contract.verify_replay(context.run.policy_state)
     return restore_response(
         content,
         context.output_replay_fields,
@@ -66,6 +67,7 @@ async def finalize_staged(
 
     answer = previous
     if answer.content is None:
+        context.result_contract.require_tools(context.run.policy_state)
         await save(DurableBoundary.FINALIZATION_STARTED, answer)
         request = await prepare()
         result = await services.finalize(context, request, phase="finalize")

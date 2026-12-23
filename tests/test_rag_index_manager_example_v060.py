@@ -2983,13 +2983,28 @@ def test_management_agent_rejects_model_forged_counts_and_generation(
     }
     model = ScriptedManagementModel(_management_model_responses(forged))
 
+    class Sink:
+        def __init__(self):
+            self.events = []
+
+        async def publish(self, event):
+            self.events.append(event.type.value)
+
     async def scenario() -> None:
-        with pytest.raises(RuntimeError, match="authoritative Tool result"):
+        import moduagent
+
+        sink = Sink()
+        with pytest.raises(moduagent.AgentRunError) as caught:
             await agent_module.run_management_request(
                 model,
                 fixture.manager,
                 "현재 상태를 알려줘",
+                event_sink=sink,
             )
+        assert caught.value.code == "result_rejected"
+        assert "run_failed" in sink.events
+        assert "run_completed" not in sink.events
+        assert "finalization_completed" not in sink.events
 
     try:
         _run(scenario())

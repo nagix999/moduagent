@@ -7,6 +7,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from moduagent.decision import DecisionKind, ExecutionDecision
 from moduagent.errors import ModuAgentError
+from moduagent.output.validation import ToolRequirementError
 from moduagent.decision.planning import (
     ExecutionState,
     PlanAndExecutePolicy,
@@ -726,7 +727,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 services,
                 DurableBoundary.AFTER_TOOL_OUTCOME,
             )
-            if isinstance(exc, asyncio.TimeoutError):
+            if isinstance(exc, (asyncio.TimeoutError, ToolRequirementError)):
                 raise
             yield EngineEmission(
                 outcome=self._outcome(

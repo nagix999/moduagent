@@ -183,3 +183,44 @@ def test_changed_codec_threshold_cannot_reinterpret_a_checkpoint():
             await original.run("score", session_id="other")
 
     asyncio.run(scenario())
+
+
+def test_closing_a_stream_releases_its_in_memory_claim():
+    async def scenario():
+        store = InMemoryCheckpointStore()
+        agent = Agent.create(
+            model=Model(ConnectionError(), "ok"),
+            instructions="Answer.",
+            checkpoint_store=store,
+        )
+        first = await agent.run("Q", session_id="s")
+        stream = agent.stream_all("", session_id="s", resume_run_id=first.run_id)
+        await anext(stream)
+        await stream.aclose()
+        resumed = await agent.resume(first.run_id, session_id="s")
+        assert resumed.unwrap() == "ok"
+
+    asyncio.run(scenario())
+
+
+def test_exhausted_tool_budget_does_not_offer_resume():
+    @tool
+    async def lookup() -> str:
+        """Read a receipt."""
+        return "ok"
+
+    async def scenario():
+        model = Model(ToolCall("1", "lookup", {}), ToolCall("2", "lookup", {}))
+        agent = Agent.create(
+            model=model,
+            instructions="Look up.",
+            tools=[lookup],
+            limits=RunLimits(max_tool_calls=1),
+            checkpoint_store=InMemoryCheckpointStore(),
+        )
+        failed = await agent.run("Q", session_id="s")
+        assert failed.finish_reason.value == "max_tool_calls"
+        assert not failed.error_summary["resumable"]
+        assert failed.recovery_action == "RECONCILE"
+
+    asyncio.run(scenario())

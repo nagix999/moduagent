@@ -231,6 +231,7 @@ class ToolService:
             and getattr(capabilities, "parallel_tool_calling", True)
         )
         self._validate_skill_resource_batch(context, calls)
+        context.result_contract.before_batch(context.run, (call.name for call in calls))
         await reserve_execution_group_budget(
             context,
             operation="tool",
@@ -301,6 +302,7 @@ class ToolService:
             await self._queue_tool_execution_failure(context, calls)
             raise error
         outcome = self._apply_skill_resource_limits(context, outcome)
+        context.result_contract.after_batch(context.run, outcome)
         safe_views = {view.call_id: view for view in outcome.sanitized_failure_views}
         internal_failures = {failure.call_id: failure for failure in outcome.failures}
         for call, result in zip(outcome.calls, outcome.results):

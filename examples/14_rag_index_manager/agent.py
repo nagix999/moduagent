@@ -21,6 +21,8 @@ from moduagent import (
     FailureDiagnostic,
     ModelProtocolError,
     ModelResponse,
+    ResultValidationContext,
+    ResultValidator,
     RunContext,
     RunLimits,
     StandardDecisionPolicy,
@@ -360,14 +362,28 @@ def build_management_agent(
 ) -> Agent:
     """Build a bounded Agent; write Tools exist only after application opt-in."""
 
+    resolved_audit = audit or ManagementAudit(execution_log=manager.execution_log)
+
+    def verify_response(
+        value: ManagementResponse, context: ResultValidationContext
+    ) -> bool:
+        if len(resolved_audit.records) != 1:
+            return False
+        tool_name, authoritative = resolved_audit.records[0]
+        return (
+            context.successful_tools == (tool_name,)
+            and value.model_dump(mode="json", exclude={"summary"}) == authoritative
+        )
+
     return Agent.create(
         name="rag-index-manager",
+        validators=[ResultValidator("management_audit", "1", verify_response)],
         model=model,
         instructions=MANAGEMENT_INSTRUCTIONS,
         tools=make_management_tools(
             manager,
             allow_writes=allow_writes,
-            audit=audit,
+            audit=resolved_audit,
             supervisor_state_provider=supervisor_state_provider,
         ),
         execution=StandardExecutionProfile(
@@ -440,22 +456,6 @@ async def run_management_request(
         raise
     if not isinstance(value, ManagementResponse):
         raise TypeError("management Agent returned an unexpected output type")
-    successful = tuple(
-        entry for entry in result.tool_trace if entry.get("success") is True
-    )
-    if len(result.tool_trace) != 1 or len(successful) != 1 or len(audit.records) != 1:
-        raise RuntimeError(
-            "management audit mismatch "
-            f"(trace_count={len(result.tool_trace)}, "
-            f"successful_trace_count={len(successful)}, "
-            f"audit_count={len(audit.records)})"
-        )
-    tool_name, authoritative = audit.records[0]
-    if successful[0].get("tool_name") != tool_name:
-        raise RuntimeError(
-            "management Tool trace does not match the executed operation"
-        )
-    _verify_response(value, authoritative)
     return value
 
 
@@ -605,14 +605,6 @@ def _supervisor_status_warnings(state: SupervisorState) -> list[str]:
     if state.last_failure_code is not None:
         warnings.append(f"continuous_ingestion_error={state.last_failure_code}")
     return warnings
-
-
-def _verify_response(value: ManagementResponse, authoritative: dict[str, Any]) -> None:
-    actual = value.model_dump(mode="json", exclude={"summary"})
-    if actual != authoritative:
-        raise RuntimeError(
-            "management response does not match the authoritative Tool result"
-        )
 
 
 __all__ = [

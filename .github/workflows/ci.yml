@@ -32,6 +32,7 @@ jobs:
           python -m pytest -q tests/test_performance_regression_gates_v042.py
           tests/test_response_lifecycle.py tests/test_execution_registry.py
           tests/test_model_guard_durability_v05.py tests/test_runtime_safety_v064.py
+          tests/test_result_validation_v070.py
       - name: Compare offline runtime latency with the PR base
         if: github.event_name == 'pull_request' && matrix.python-version == '3.12'
         env:
@@ -210,6 +211,10 @@ jobs:
           python -m venv /tmp/moduagent-venv
           /tmp/moduagent-venv/bin/python -m pip install /tmp/moduagent-wheel/moduagent-*.whl
           cd /tmp
-          /tmp/moduagent-venv/bin/python -c \
-            "import moduagent; assert moduagent.__version__ == '0.6.4'"
+          /tmp/moduagent-venv/bin/python - <<'PY'
+          from importlib.metadata import version
+          import moduagent
+
+          assert moduagent.__version__ == version("moduagent")
+          PY
           /tmp/moduagent-venv/bin/moduagent --help

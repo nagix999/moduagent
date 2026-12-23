@@ -210,6 +210,7 @@ class AgentRuntime(_RuntimeSupport):
                 resolved_spec=self._engine_spec(identity),
                 model_capabilities=self._model_capabilities(),
                 output_replay_fields=replay_fields(self.output_codec),
+                result_contract=self.result_contract,
             )
             lifecycle.bind(engine_context)
             if setup_error is not None:
@@ -292,6 +293,9 @@ class AgentRuntime(_RuntimeSupport):
             raise
         except Exception as exc:
             details = classify_exception(exc)
+            if details.category == "result_validation":
+                context.metadata["_moduagent_resume_safety"] = "not_resumable"
+                context.primary_failure = None
             mark_terminal(context, details.reason)
             diagnostic = await services.failures.capture_terminal(
                 context, exc, details, self.output_codec
@@ -424,6 +428,11 @@ class AgentRuntime(_RuntimeSupport):
         if identity is None:
             identity = self._agent_identity()
         identity.validate_checkpoint(snapshot)
+        if (
+            self.result_contract.enabled
+            and snapshot.agent_fingerprint != identity.fingerprint
+        ):
+            raise StateMigrationError("result validation requires a bound checkpoint")
         await self._within(
             deadline, lambda: validate_delegated_resume(request, snapshot)
         )
@@ -606,7 +615,9 @@ class AgentRuntime(_RuntimeSupport):
         """Attach ephemeral run counters without checkpointing clock values."""
 
         if result.metadata.get("error_summary"):
-            result = replace(result, metadata=recovery_metadata(context, result.metadata))
+            result = replace(
+                result, metadata=recovery_metadata(context, result.metadata)
+            )
         raw_model_turns = context.metadata.get("_moduagent_model_turns", 0)
         model_turns = (
             raw_model_turns

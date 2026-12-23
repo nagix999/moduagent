@@ -1,7 +1,7 @@
-"""Simple single-file WAF TP/FP analyzer using ModuAgent 0.6.4.
+"""Simple single-file WAF TP/FP analyzer using ModuAgent 0.7.0.
 
 Install:
-    python -m pip install "moduagent==0.6.4"
+    python -m pip install "moduagent==0.7.0"
 
 Required model environment:
     export VLLM_BASE_URL="http://localhost:8000/v1"
@@ -55,7 +55,9 @@ from moduagent import (
     AgentRunError,
     ConsoleEventSink,
     EventType,
+    ResultValidator,
     RunLimits,
+    ToolCalledExactlyOnce,
     VLLMClient,
     tool,
 )
@@ -528,11 +530,57 @@ def build_agent(
         )
         return evidence
 
+    def verify_analysis(result: WAFAnalysis, _request: Any) -> bool:
+        stage_log(
+            "04 GUARD",
+            "result validation START",
+            enabled=verbose,
+            verdict=result.verdict,
+            confidence=f"{result.confidence:.2f}",
+        )
+        expected_effect = "BLOCKED" if event.waf_action == "D" else "PASSED"
+        if result.waf_effect != expected_effect:
+            return False
+
+        tp_confirmed = context.prior_analyst_verdict == "TP_CONFIRMED" or any(
+            value is True
+            for value in (
+                context.process_execution_detected,
+                context.outbound_connection_detected,
+                context.authentication_anomaly_detected,
+            )
+        )
+        fp_confirmed = (
+            context.prior_analyst_verdict == "FP_CONFIRMED"
+            or context.benign_business_context_confirmed is True
+        )
+        if result.verdict == "TP_CONFIRMED" and not tp_confirmed:
+            return False
+        if result.verdict == "FP_CONFIRMED" and not fp_confirmed:
+            return False
+        if result.tuning_candidate and not (
+            context.same_route_parameter_pattern is True
+            and (context.similar_event_count or 0) >= 3
+        ):
+            return False
+        stage_log(
+            "04 GUARD",
+            "result validation DONE",
+            enabled=verbose,
+            verdict=result.verdict,
+            confidence=f"{result.confidence:.2f}",
+            risk=result.risk_score,
+            impact=result.impact_status,
+        )
+        return True
+
     return Agent.create(
         name="simple-waf-analyst",
         model=model,
         instructions=INSTRUCTIONS,
         tools=[collect_waf_evidence],
+        requirements=[ToolCalledExactlyOnce("collect_waf_evidence")],
+        validators=[ResultValidator("waf_evidence", "1", verify_analysis)],
         output=WAFAnalysis,
         execution="standard",
         finalization_mode="structured_only",
@@ -634,50 +682,7 @@ async def analyze_row(
         run_id=run_result.run_id,
         finish_reason=run_result.finish_reason,
     )
-    result: WAFAnalysis = run_result.unwrap()
-
-    stage_log(
-        "04 GUARD",
-        "result validation START",
-        enabled=verbose,
-        verdict=result.verdict,
-        confidence=f"{result.confidence:.2f}",
-    )
-    expected_effect = "BLOCKED" if event.waf_action == "D" else "PASSED"
-    if result.waf_effect != expected_effect:
-        raise RuntimeError("model returned waf_effect inconsistent with waf_action")
-
-    tp_confirmed = context.prior_analyst_verdict == "TP_CONFIRMED" or any(
-        value is True
-        for value in (
-            context.process_execution_detected,
-            context.outbound_connection_detected,
-            context.authentication_anomaly_detected,
-        )
-    )
-    fp_confirmed = (
-        context.prior_analyst_verdict == "FP_CONFIRMED"
-        or context.benign_business_context_confirmed is True
-    )
-    if result.verdict == "TP_CONFIRMED" and not tp_confirmed:
-        raise RuntimeError("TP_CONFIRMED requires independent confirmation evidence")
-    if result.verdict == "FP_CONFIRMED" and not fp_confirmed:
-        raise RuntimeError("FP_CONFIRMED requires confirmed benign context")
-    if result.tuning_candidate and not (
-        context.same_route_parameter_pattern is True
-        and (context.similar_event_count or 0) >= 3
-    ):
-        raise RuntimeError("tuning requires a repeated same-route/parameter FP pattern")
-    stage_log(
-        "04 GUARD",
-        "result validation DONE",
-        enabled=verbose,
-        verdict=result.verdict,
-        confidence=f"{result.confidence:.2f}",
-        risk=result.risk_score,
-        impact=result.impact_status,
-    )
-    return result
+    return run_result.unwrap()
 
 
 def load_input(path: str | None, demo: bool) -> Mapping[str, Any]:
