@@ -93,6 +93,11 @@ class BatchUsage:
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+    tool_requests: int = 0
+    tool_invocations: int = 0
+    tool_successes: int = 0
+    tool_failures: int = 0
+    tool_rejected: int = 0
 
     @property
     def failed(self) -> int:
@@ -109,6 +114,11 @@ class BatchUsage:
             self.input_tokens + result.usage.input_tokens,
             self.output_tokens + result.usage.output_tokens,
             self.total_tokens + result.usage.total_tokens,
+            self.tool_requests + int(counters.get("tool_requests", 0)),
+            self.tool_invocations + int(counters.get("tool_invocations", 0)),
+            self.tool_successes + int(counters.get("tool_successes", 0)),
+            self.tool_failures + int(counters.get("tool_failures", 0)),
+            self.tool_rejected + int(counters.get("tool_rejected", 0)),
         )
 
     @classmethod

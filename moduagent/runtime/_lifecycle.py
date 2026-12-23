@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from moduagent.errors import ExecutionInvariantError, StateMigrationError
+from moduagent.execution._approval import activate_approval
 from moduagent.execution.base import (
     DurableBoundary,
     EngineContext,
@@ -127,7 +128,15 @@ class RunLifecycle:
             boundary=DurableBoundary.APPROVAL_PENDING,
             timeout=self.services.remaining_seconds(self.context),
         )
-        self.run.new_approval_id = None
+        if self.run.new_approval_id is not None:
+            self.run.new_approval_id = None
+            await activate_approval(self.context)
+
+    async def withdraw_rejected(self) -> None:
+        ticket = self.run.policy_state.get("_moduagent_pending_approval")
+        if self.cleanup_writes_allowed and ticket and self.run.policy_failure:
+            self.run.new_approval_id = ticket["id"]
+            await self.withdraw_uncommitted()
 
     async def withdraw_uncommitted(self) -> None:
         key = self.run.new_approval_id

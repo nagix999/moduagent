@@ -18,6 +18,7 @@ from moduagent.errors import (
     PersistenceError,
     StateMigrationError,
 )
+from moduagent.execution._approval import inspect_approval
 from moduagent.execution.base import EngineContext, EngineOutcome
 from moduagent.messages import FinishReason, Message
 from moduagent.models import ModelCapabilities
@@ -29,6 +30,8 @@ from moduagent.persistence import (
     RunCheckpoint,
     RunSnapshot,
 )
+from moduagent.run_state import RunStatusView, checkpoint_action
+from moduagent.runtime.context import validated_keys
 from moduagent.runtime._delegation import (
     bind_delegation,
     group_deadline,
@@ -377,6 +380,18 @@ class AgentRuntime(_RuntimeSupport):
             if isinstance(exc, TerminalApprovalError):
                 context.policy_state.pop("_moduagent_pending_approval", None)
                 context.metadata["_moduagent_resume_safety"] = "not_resumable"
+            elif (
+                isinstance(exc, ApprovalError)
+                and exc.code
+                in {
+                    "approval_activation_failed",
+                    "approval_context_unavailable",
+                    "approval_store_failed",
+                }
+                and "_moduagent_pending_approval" in context.policy_state
+            ):
+                lifecycle.cleanup_writes_allowed = False
+                context.metadata["_moduagent_resume_safety"] = "resumable"
             elif isinstance(exc, ApprovalError) and not context.request.resume_run_id:
                 context.metadata["_moduagent_resume_safety"] = "not_resumable"
             elif isinstance(exc, ApprovalError):
@@ -387,6 +402,7 @@ class AgentRuntime(_RuntimeSupport):
                 context.metadata["_moduagent_resume_safety"] = "not_resumable"
             details = classify_exception(exc)
             if details.category == "result_validation":
+                await lifecycle.withdraw_rejected()
                 context.metadata["_moduagent_resume_safety"] = "not_resumable"
                 context.primary_failure = None
             mark_terminal(context, details.reason)
@@ -470,6 +486,61 @@ class AgentRuntime(_RuntimeSupport):
             )
         return history
 
+    async def get_run_status(self, request: RunRequest) -> RunStatusView:
+        """Validate ownership without binding an engine, taking a lease or replaying."""
+        self._validate_engine_descriptor()
+        identity = self._agent_identity()
+        deadline, _ = run_deadlines(
+            request,
+            started_at=asyncio.get_running_loop().time(),
+            timeout=self.config.limits.timeout_seconds,
+        )
+        bindings = getattr(self, "runtime_bindings", None)
+        claims = await self._within(deadline, lambda: resolve_claims(request, bindings))
+        identity.validate_store(
+            self.conversation_store,
+            getattr(self.conversation_memory_policy, "history_loader", None),
+            claims,
+        )
+        store = self.checkpoint_store
+        if isinstance(store, RedisCheckpointStore):
+            store = store._for_run(request.resume_run_id, request.session_id)
+        snapshot, checkpoint = await self._load_resume(
+            request,
+            deadline,
+            claims,
+            identity=identity,
+            run_store=store,
+            inspect_only=True,
+        )
+        common = snapshot.common_state
+        run = checkpoint.to_context()
+        run.request = replace(run.request, user_context=dict(request.user_context))
+        context = EngineContext(
+            run=run, config=self.config, result_contract=self.result_contract
+        )
+        key, approval = await self._within(deadline, lambda: inspect_approval(context))
+        action = checkpoint_action(
+            common.resume_safety,
+            approval=approval,
+            attempted=bool(run.policy_state.get("_moduagent_tool_intent")),
+            completed=common.status == "completed",
+        )
+        keys = validated_keys(run.policy_state.get("_moduagent_outcome_keys"))
+        return RunStatusView(
+            run_id=run.run_id,
+            status=common.status,
+            resume_safety=common.resume_safety,
+            recovery_action=action,
+            approval_id=key,
+            approval_status=approval,
+            reconciliation_keys=keys if action == "RECONCILE" else (),
+            model_turns=run.policy_state.get("_moduagent_model_guard", {}).get(
+                "model_turns", 0
+            ),
+            tool_calls=common.tool_call_count,
+        )
+
     async def _load_resume(
         self,
         request: RunRequest,
@@ -478,6 +549,7 @@ class AgentRuntime(_RuntimeSupport):
         *,
         identity: AgentIdentity | None = None,
         run_store: CheckpointStore | None = None,
+        inspect_only: bool = False,
     ) -> tuple[RunSnapshot, RunCheckpoint]:
         store = self.checkpoint_store if run_store is None else run_store
         if store is None:
@@ -486,7 +558,9 @@ class AgentRuntime(_RuntimeSupport):
         if run_id is None:
             raise ValueError("resume_run_id is required")
 
-        load_snapshot = getattr(store, "load_snapshot", None)
+        load_snapshot = getattr(store, "peek_snapshot", None) if inspect_only else None
+        if load_snapshot is None:
+            load_snapshot = getattr(store, "load_snapshot", None)
         if callable(load_snapshot):
             snapshot = await self._persistence_within(
                 deadline,
@@ -531,7 +605,7 @@ class AgentRuntime(_RuntimeSupport):
             raise StateMigrationError(
                 "checkpoint engine does not match the configured engine"
             )
-        if snapshot.common_state.resume_safety not in {
+        if not inspect_only and snapshot.common_state.resume_safety not in {
             "resumable",
             "terminal",
         }:
@@ -543,9 +617,8 @@ class AgentRuntime(_RuntimeSupport):
             identity = self._agent_identity()
         identity.validate_checkpoint(snapshot)
         if (
-            self.result_contract.enabled
-            and snapshot.agent_fingerprint != identity.fingerprint
-        ):
+            inspect_only or self.result_contract.enabled
+        ) and snapshot.agent_fingerprint != identity.fingerprint:
             raise StateMigrationError("result validation requires a bound checkpoint")
         await self._within(
             deadline, lambda: validate_delegated_resume(request, snapshot)
@@ -773,6 +846,7 @@ class AgentRuntime(_RuntimeSupport):
                 "run_usage": {
                     "model_turns": model_turns,
                     "tool_calls": tool_calls,
+                    **context.tool_counts(),
                     "duration_seconds": duration_seconds,
                 },
             },

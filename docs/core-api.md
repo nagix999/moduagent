@@ -1,11 +1,11 @@
 # ModuAgent Core API
 
-이 문서는 0.14에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
+이 문서는 0.15에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
 
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.14.1
+python -m pip install moduagent==0.15.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -671,3 +671,38 @@ moduagent compare baseline.json candidate.json
 바뀌거나 호출 수와 총 토큰 중 하나라도 증가하면 1입니다. 잘못된 보고서는 2입니다.
 시간 차이는 참고용입니다. 같은 실패가 반복돼도 차이가 없을 수 있으므로 실행 성공 여부는
 테스트에서 따로 확인하세요. 토큰을 보고하지 않는 모의 응답으로는 실제 요금을 추정할 수 없습니다.
+
+## 실행을 재개하기 전 상태 조회
+
+`get_run_status`는 저장된 체크포인트에서 실행 상태를 읽습니다. 세션, 실행 주체,
+Agent 구성과 승인 요청의 입력을 확인하며 모델이나 도구를 호출하지 않습니다.
+애플리케이션에서 접근 권한을 확인한 후 서버에서만 사용하세요.
+
+```python
+view = await agent.get_run_status(
+    run_id, session_id=session_id, user_context=user_context
+)
+if view.requires_reconciliation and view.reconciliation_keys:
+    checks = await view.check_tool_outcomes(lookup)
+elif view.can_resume:
+    result = await agent.resume(
+        run_id, session_id=session_id, user_context=user_context
+    )
+```
+
+조회 시점과 재개 시점의 상태는 달라질 수 있습니다. 재개할 때 실행권과 승인 여부를
+다시 검사합니다. `can_resume`은 자동 실행 허가를 의미하지 않습니다.
+`AWAIT_APPROVAL`이면 기존 요청을 검토하고 `RECONCILE`이면 외부 기록과 대조하세요.
+조회 키는 작업 후보를 식별하며 실제 실행을 증명하지 않습니다. 완료 후 삭제됐거나
+보관 기한이 지난 실행은 `CheckpointNotFoundError`로 처리합니다.
+
+기본 승인 저장소는 `preparing`으로 요청을 준비한 뒤 대기 상태 저장에 성공한 경우에만
+승인을 허용합니다. 활성화가 중단되면 같은 실행을 재개해 기존 요청을 활성화합니다.
+사용자 정의 저장소는 `activate(approval_id)`와 `invalidate(approval_id)`를 구현하고
+준비 중인 요청에 대한 결정을 거부해야 이 동작을 지원합니다. 기존 저장소는 종전의
+즉시 제출 방식을 유지합니다.
+
+`run_usage`와 `BatchUsage`에서 `tool_calls`는 기존 예산 차감량입니다.
+기본 실행기는 요청 수 `tool_requests`, 재시도를 포함한 실제 호출 시도 `tool_invocations`,
+성공과 실패한 호출 결과 `tool_successes`, `tool_failures`, 실행 전 거부 `tool_rejected`를
+구분합니다. 중단된 실행에서는 마지막 저장 이후의 변경이 반영되지 않을 수 있습니다.

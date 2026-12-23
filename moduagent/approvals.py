@@ -104,13 +104,14 @@ class SQLiteApprovalStore:
         calls = json.dumps([c.to_dict() for c in request.calls], allow_nan=False)
         with self._lock, self._db:
             self._db.execute(
-                "INSERT INTO moduagent_approvals VALUES (?,?,?,?,?,'pending',NULL)",
+                "INSERT INTO moduagent_approvals VALUES (?,?,?,?,?,?,NULL)",
                 (
                     request.approval_id,
                     request.run_id,
                     request.session_id,
                     request.expires_at,
                     calls,
+                    "preparing" if request.status == "preparing" else "pending",
                 ),
             )
 
@@ -127,7 +128,7 @@ class SQLiteApprovalStore:
         if row is None:
             raise ApprovalError("approval_missing")
         run_id, session_id, expires_at, calls, status, reviewer = row
-        if status in {"pending", "approved"} and time.time() >= expires_at:
+        if status in {"preparing", "pending", "approved"} and time.time() >= expires_at:
             status = "expired"
         return ApprovalRequest(
             approval_id,
@@ -170,11 +171,21 @@ class SQLiteApprovalStore:
             reviewer,
         )
 
+    async def activate(self, approval_id: str) -> None:
+        """Make a prepared request visible to reviewers after the durable pause."""
+        try:
+            await asyncio.to_thread(
+                self._transition, approval_id, "preparing", "pending", None
+            )
+        except ApprovalError:
+            if (await self.get(approval_id)).status != "pending":
+                raise
+
     def _invalidate(self, approval_id: str) -> None:
         with self._lock, self._db:
             self._db.execute(
                 "UPDATE moduagent_approvals SET status='invalidated' "
-                "WHERE approval_id=? AND status IN ('pending','approved')",
+                "WHERE approval_id=? AND status IN ('preparing','pending','approved')",
                 (approval_id,),
             )
 

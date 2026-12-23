@@ -356,6 +356,18 @@ class RunContext:
         default=None, init=False, repr=False, compare=False
     )
 
+    def tool_counts(self) -> dict[str, int]:
+        state = self.policy_state.get("_moduagent_tool_counts", {})
+        return {
+            key: state.get(key, 0)
+            for key in _TOOL_COUNTERS
+            if type(state.get(key, 0)) is int
+        }
+
+    def count_tools(self, name: str, count: int = 1) -> None:
+        counters = self.policy_state.setdefault("_moduagent_tool_counts", {})
+        counters[name] = counters.get(name, 0) + count
+
     def add_message(self, message: Message, *, persist: bool = True) -> None:
         self.messages.append(message)
         if persist and message.role is not MessageRole.SYSTEM:
@@ -410,14 +422,9 @@ class AgentResult:
     @property
     def reconciliation_keys(self) -> tuple[str, ...]:
         """Opaque candidate operation IDs, never tool arguments or messages."""
-        keys = self.metadata.get("reconciliation_keys")
-        if self.recovery_action != "RECONCILE" or not isinstance(keys, (list, tuple)):
+        if self.recovery_action != "RECONCILE":
             return ()
-        return tuple(
-            key
-            for key in keys
-            if isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key)
-        )
+        return validated_keys(self.metadata.get("reconciliation_keys"))
 
     @property
     def run_usage(self) -> Mapping[str, int | float]:
@@ -481,11 +488,30 @@ class AgentResult:
         )
 
 
+def validated_keys(keys: Any) -> tuple[str, ...]:
+    if not isinstance(keys, (list, tuple)):
+        return ()
+    return tuple(
+        key
+        for key in keys
+        if isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key)
+    )
+
+
+_TOOL_COUNTERS = (
+    "tool_requests",
+    "tool_invocations",
+    "tool_successes",
+    "tool_failures",
+    "tool_rejected",
+)
+
+
 def _safe_run_usage(value: Any) -> dict[str, int | float]:
     if not isinstance(value, Mapping):
         return {}
     safe: dict[str, int | float] = {}
-    for key in ("model_turns", "tool_calls"):
+    for key in ("model_turns", "tool_calls", *_TOOL_COUNTERS):
         item = value.get(key)
         if type(item) is int and 0 <= item <= 1_000_000_000:
             safe[key] = item

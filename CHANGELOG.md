@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.15.0
+
+- Add Agent.get_run_status() for scoped, read-only inspection of retained
+  checkpoints and host-side outcome checks without replaying a tool.
+- Prepare review requests in the built-in stores and activate them after
+  checkpoint persistence. Recover interrupted activation with the same ticket.
+- Separate requested, invoked, successful, failed and rejected tool counts.
+  Keep tool_calls as the existing budget counter.
+
 ## 0.14.1
 
 - Reserve a lower bound for the remaining Plan steps before requesting

@@ -17,6 +17,7 @@ from moduagent.composition import (
     ToolSpec,
 )
 from moduagent.resume_context import ResumeContext, ResumeContextPolicy
+from moduagent.run_state import RunStatusView
 from moduagent.reconciliation import OutcomeCheck, ToolOutcome, check_tool_outcomes
 from moduagent.config import AgentConfig, RetryConfig, RunLimits
 from moduagent.definitions import (
@@ -548,6 +549,7 @@ __all__ = [
     "RunRequest",
     "RunSnapshot",
     "RunStatus",
+    "RunStatusView",
     "RuntimeBindings",
     "RuntimeAttestation",
     "RuntimeProfile",

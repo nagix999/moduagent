@@ -122,6 +122,8 @@ async def request_approval(
 ) -> bool:
     policy = _policy(context)
     run = context.run
+    if _PENDING not in run.policy_state:
+        run.count_tools("tool_requests", len(calls))
     review = bool(policy and policy.required(calls))
     prepare = getattr(services, "preflight_tools", None)
     if not review or policy is None:
@@ -142,13 +144,25 @@ async def request_approval(
         raise ApprovalError("approval_delegation_unsupported")
     if not calls or len({c.id for c in calls}) != len(calls):
         raise ApprovalError("approval_invalid_input")
-    calls = await prepare(context, calls, review=True, turns=turns, last_step=last_step)
+    try:
+        calls = await prepare(
+            context, calls, review=True, turns=turns, last_step=last_step
+        )
+    except Exception:
+        run.count_tools("tool_rejected", len(calls))
+        raise
     await _capture_context(context)
     approval_id = uuid.uuid4().hex
     expires = time.time() + policy.ttl_seconds
     binding = _binding(context, approval_id, calls, expires)
+    staged = callable(getattr(policy.store, "activate", None))
     request = ApprovalRequest(
-        approval_id, run.run_id, run.request.session_id, expires, calls
+        approval_id,
+        run.run_id,
+        run.request.session_id,
+        expires,
+        calls,
+        status="preparing" if staged else "pending",
     )
     try:
         await policy.store.submit(request)
@@ -176,14 +190,10 @@ def _check_expiry(ticket: dict[str, Any]) -> None:
         raise TerminalApprovalError("approval_expired")
 
 
-async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
-    """None starts a normal turn. An empty tuple means a still-pending review."""
+async def _verified_request(
+    context: EngineContext, ticket: dict[str, Any]
+) -> ApprovalRequest:
     run = context.run
-    ticket = run.policy_state.get(_PENDING)
-    if ticket is None:
-        if run.request.resume_run_id and _REFERENCE in run.policy_state:
-            await _restore_context(context)
-        return None
     policy = _policy(context)
     if policy is None:
         raise ApprovalError("approval_mismatch")
@@ -201,17 +211,62 @@ async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
     ):
         raise ApprovalError("approval_mismatch")
     _verify(context, ticket, request.calls)
+    return request
+
+
+def _record_claim_keys(context: EngineContext, request: ApprovalRequest) -> None:
+    run = context.run
+    pending = ToolExecutionContext(
+        run_id=run.run_id,
+        _batch_index=run.policy_state.get("_moduagent_tool_batch", 0) + 1,
+    )
+    run.policy_state.setdefault("_moduagent_outcome_keys", []).extend(
+        pending.for_call(call.id).idempotency_key for call in request.calls
+    )
+
+
+async def inspect_approval(context: EngineContext) -> tuple[str | None, str | None]:
+    """Read an already verified checkpoint without restoring application data."""
+    ticket = context.run.policy_state.get(_PENDING)
+    if ticket is None:
+        return None, None
+    request = await _verified_request(context, ticket)
+    if request.status == "consumed":
+        _record_claim_keys(context, request)
+    return request.approval_id, request.status
+
+
+async def activate_approval(context: EngineContext) -> None:
+    policy = _policy(context)
+    ticket = context.run.policy_state.get(_PENDING)
+    if policy is None or ticket is None:
+        raise ApprovalError("approval_missing")
+    activate = getattr(policy.store, "activate", None)
+    if callable(activate):
+        try:
+            await activate(ticket["id"])
+        except Exception:
+            raise ApprovalError("approval_activation_failed") from None
+
+
+async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
+    """None starts a normal turn. An empty tuple means a still-pending review."""
+    run = context.run
+    ticket = run.policy_state.get(_PENDING)
+    if ticket is None:
+        if run.request.resume_run_id and _REFERENCE in run.policy_state:
+            await _restore_context(context)
+        return None
+    request = await _verified_request(context, ticket)
+    if request.status == "preparing":
+        _check_expiry(ticket)
+        await activate_approval(context)
+        return ()
     if request.status == "invalidated":
         raise TerminalApprovalError("approval_invalidated")
     if request.status not in ("pending", "approved", "rejected", "expired"):
         if request.status == "consumed":
-            pending = ToolExecutionContext(
-                run_id=run.run_id,
-                _batch_index=run.policy_state.get("_moduagent_tool_batch", 0) + 1,
-            )
-            run.policy_state.setdefault("_moduagent_outcome_keys", []).extend(
-                pending.for_call(call.id).idempotency_key for call in request.calls
-            )
+            _record_claim_keys(context, request)
         raise ApprovalError("approval_conflict")
     _check_expiry(ticket)
     if request.status == "expired":
