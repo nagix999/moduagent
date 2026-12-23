@@ -1,11 +1,11 @@
 # ModuAgent Core API
 
-이 문서는 0.15에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
+이 문서는 0.16에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
 
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.15.0
+python -m pip install moduagent==0.16.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -46,6 +46,37 @@ asyncio.run(main())
 `VLLMClient.from_env()`는 `VLLM_MODEL`을 필수로 읽고 `VLLM_BASE_URL`, `VLLM_API_KEY`, `VLLM_TIMEOUT`을 선택적으로 읽습니다. endpoint를 코드나 다른 설정 시스템에서 가져오려면 기존 생성자를 사용합니다. 내장 HTTP client는 `async with` 또는 `aclose()`로 종료합니다.
 
 `tool`은 `function_tool`의 짧은 별칭이며 동작과 안전 기본값이 같습니다. `idempotent`, `repair_safe`, timeout과 오류 분류를 함수 이름이나 구현에서 추론하지 않으므로 필요한 항목은 사용자가 명시해야 합니다.
+
+### 설정 재사용과 확장 코드 검사
+
+지침, 제한, 재시도와 모델 옵션을 여러 곳에서 재사용하면 `AgentConfig`를
+한 번 만들고 `Agent.from_config(config, model=model, tools=[...])`에 전달하세요.
+모델과 도구, 실행 방식, 출력 타입은 `create()`와 같은 방식으로 지정합니다.
+`AgentConfig`의 제한은 명시적인 값으로 처리하므로 프로필의 기본 제한보다
+우선합니다. 같은 설정을 두 번 넘기면 오류가 납니다. 간단한 실행에는
+`Agent.create()`, 엔진 인스턴스 직접 주입에는 `Agent(...)`를 사용하세요.
+
+[실행 예제](../examples/extension_checks.py)는 `python -m examples.extension_checks`로
+확인할 수 있습니다. 검사 함수는 `moduagent.testing`에서 가져옵니다.
+
+| 검사 | 기본 동작 | 선택할 수 있는 추가 확인 |
+| --- | --- | --- |
+| `await verify_model(model)` | 채팅 선언과 메서드 확인 | `check_streaming`, `check_tool_calling`, `check_structured_output`으로 기능 선택 |
+| `verify_tool(tool)` | 스키마 직렬화와 메서드 확인 | `sample={...}`로 입력 검증기만 실행 |
+| `verify_engine(engine, sample_state=state)` | 엔진 식별자와 상태의 JSON 왕복 확인 | 엔진 실행과 이전 버전 이관은 별도 테스트 필요 |
+| `await verify_store(store, kind="checkpoint")` | 스냅샷 메서드 확인 | `kind="conversation"`이면 대화 저장소 검사 |
+
+기본값으로 모델 요청과 저장소 쓰기를 생략합니다. `live=True`는 채팅과
+선택한 지원 기능마다 합성 입력을 한 번씩 모델에 보내므로 비용이 들 수 있습니다.
+도구 호출 응답은 검사만 합니다. 저장소의 `exercise=True`는 임의 키를 만들고
+읽기, 쓰기, 삭제를 확인합니다. 용량 제한에 따른 기존 데이터 제거, 정리 중
+실패 가능성이 있으므로 폐기할 수 있는 테스트 저장소에서만 사용하세요.
+
+`report.ok`는 수행한 검사 중 실패가 없다는 뜻입니다. `report.skipped`도
+확인하세요. CI에서 생략도 허용하지 않으려면
+`report.assert_passed(require_all=True)`를 사용합니다. 결과에는 검사 이름만
+남습니다. 업무 답변의 정확성, 데이터의 영속성, 장애 시 중복 방지는 이 검사로
+판단할 수 없습니다.
 
 ### 일괄 실행과 텍스트 스트리밍
 

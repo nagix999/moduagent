@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.16.0
+
+- Check model capabilities, tool schemas, engine state codecs and stores from
+  moduagent.testing. Report omitted probes and require opt-in for requests or writes.
+- Reuse AgentConfig with Agent.from_config() and reject duplicate settings.
+- Flag concurrent session ordering and zero tool budgets in preflight.
+
 ## 0.15.0
 
 - Add Agent.get_run_status() for scoped, read-only inspection of retained

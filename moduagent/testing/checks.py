@@ -40,9 +40,11 @@ def preflight(agent: Any) -> tuple[Finding, ...]:
             )
         )
     required = contract.get("tools_exactly_once", ())
-    if len(required) > limits.max_tool_calls:
+    if len(required) > limits.max_tool_calls or (
+        limits.max_tool_calls == 0 and (writes or (review and spec.tools))
+    ):
         findings.append(
-            Finding("tool_budget", "Check the tool budget against required calls.")
+            Finding("tool_budget", "Allow for required or reviewed calls.")
         )
     if spec.execution_profile.kind in {"standard", "plan"}:
         needs_tools = bool(required or writes or (review and spec.tools))
@@ -64,5 +66,15 @@ def preflight(agent: Any) -> tuple[Finding, ...]:
     if spec.stream_policy.get("tool_trace_mode") == "arguments":
         findings.append(
             Finding("argument_trace", "Check access to traces containing arguments.")
+        )
+    persistence = spec.persistence_policy
+    leased = persistence.get("lease_ttl_seconds")
+    if leased and not persistence.get("serialize_sessions"):
+        findings.append(
+            Finding(
+                "concurrent_session",
+                "Run leases alone allow separate runs to share a session. "
+                "Serialize access when conversation order matters.",
+            )
         )
     return tuple(findings)
