@@ -1,11 +1,11 @@
 # ModuAgent Core API
 
-이 문서는 0.7에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
+이 문서는 0.8에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
 
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.7.0
+python -m pip install moduagent==0.8.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.

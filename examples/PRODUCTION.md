@@ -117,6 +117,7 @@ checkpoints = RedisCheckpointStore(
     redis,
     key_prefix="moduagent:checkpoint:",
     ttl_seconds=24 * 60 * 60,
+    lease_ttl_seconds=30,
 )
 agent = build_agent(
     model,
@@ -126,6 +127,16 @@ agent = build_agent(
 
 result = await agent.resume(saved_run_id, session_id=saved_session_id)
 ```
+
+Use the same standalone Redis database, key prefix, and lease configuration
+on all workers. The lease is opt-in and renews while the run is active.
+Within a worker, share the Redis client object with the conversation store
+for atomic ownership checks on history writes. A competing worker receives
+`run_in_progress`. On `run_lease_lost`, check the external operation before
+retrying. Use `ToolExecutionContext.idempotency_key` with an endpoint that
+deduplicates retries of the same logical tool call. Separate runs need a
+business identifier of their own. Redis Cluster and failover with lost
+writes are outside this guarantee.
 
 Resume requires the same session and a compatible Agent fingerprint. A
 checkpoint marked `manual_required` must not be replayed automatically. Keep

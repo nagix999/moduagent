@@ -291,6 +291,8 @@ class AgentRuntime(_RuntimeSupport):
                 started_at=run_started_at,
             )
             await services.failures.flush(run_id)
+            if lease is not None:
+                lease.check()
             terminal = await self._dispatcher.publish_terminal(
                 AgentEvent(event_type, run_id, {"result": result})
             )
@@ -307,7 +309,8 @@ class AgentRuntime(_RuntimeSupport):
             else:
                 await lifecycle.save_interrupted()
             raise
-        except Exception as exc:
+        except Exception as cause:
+            exc = cause
             if lease is not None and lease.lost.done():
                 exc = RunLeaseLostError("run lease lost")
                 context.primary_failure = None
@@ -346,10 +349,11 @@ class AgentRuntime(_RuntimeSupport):
                 context,
                 started_at=run_started_at,
             )
-            for pending in events.drain_events():
-                yield pending
-            for pending in events.drain_after_events():
-                yield pending
+            if not isinstance(exc, RunLeaseLostError):
+                for pending in events.drain_events():
+                    yield pending
+                for pending in events.drain_after_events():
+                    yield pending
             await services.failures.flush(run_id)
             terminal = await self._dispatcher.publish_terminal(
                 AgentEvent(EventType.RUN_FAILED, run_id, {"result": result})

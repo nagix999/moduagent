@@ -61,6 +61,8 @@ async def drive_engine(
             batch = events.drain_events()
             if batch:
                 for event in batch:
+                    if lease is not None:
+                        lease.check()
                     yield event
                 # More events may have arrived during a yield. Drain those
                 # before publishing the subsequent engine emission.
@@ -94,6 +96,8 @@ async def drive_engine(
                     yield event
             if expired or loop.time() >= deadline:
                 raise asyncio.TimeoutError
+            if lease is not None:
+                lease.check()
             pending = asyncio.create_task(anext(iterator))
     finally:
         timer.cancel()

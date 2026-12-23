@@ -10,7 +10,7 @@ Start with a normal model or Tool-calling loop. Add bounded Context Memory,
 validated Pydantic output, strict Plan-and-Execute, checkpoint recovery,
 Skills, and observability only when your application needs them.
 
-> Current version: **0.7.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
+> Current version: **0.8.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
 
 New to ModuAgent? Follow the five short steps below. They use the stable Quick
 API; the explicit component API remains available for advanced composition.
@@ -50,7 +50,9 @@ Agent ──► Execution profile ──► Model
 - Optional `ToolCalledExactlyOnce` and `ResultValidator` checks gate publication
   on tool success and business evidence. See the [WAF example](examples/triage_waf_logs.py).
 - A conversation store saves history; a memory policy selects the model view.
-- A checkpoint store saves interrupted runs for safe recovery.
+- A checkpoint store saves interrupted runs for safe recovery. Workers sharing
+  Redis can opt into [run leases](examples/PRODUCTION.md) with
+  `RedisCheckpointStore(redis, lease_ttl_seconds=30)`.
 - An `AgentDefinition` pins deployable semantics while `RuntimeBindings` holds
   replaceable endpoints, stores, credentials, and telemetry.
 - A delegation coordinator applies lineage, topology, deadline, aggregate
@@ -80,10 +82,10 @@ server; ModuAgent does not host a model itself.
 Install the package:
 
 ```bash
-python -m pip install "moduagent==0.7.0"
+python -m pip install "moduagent==0.8.0"
 ```
 
-If your package index does not contain `0.7.0` yet and you already have a 0.7
+If your package index does not contain `0.8.0` yet and you already have a 0.8
 source checkout, install it from the repository root:
 
 ```bash

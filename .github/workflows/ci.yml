@@ -44,7 +44,7 @@ jobs:
           cp benchmarks/performance_v042.py "$base/benchmarks/"
           python benchmarks/compare_runtime.py "$base"
       - run: ruff check moduagent tests benchmarks examples
-      - run: ruff format --check moduagent tests benchmarks examples
+      - run: ruff format --check --diff moduagent tests benchmarks examples
       - run: pytest -q
 
   redis:

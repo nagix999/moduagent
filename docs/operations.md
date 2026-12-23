@@ -158,7 +158,7 @@ Tool 호출 직전 checkpoint는 `resume_safety=manual_required`로 저장됩니
 같은 이벤트 루프에서 하나의 `InMemoryCheckpointStore`를 공유하면 실행권을
 이미 확보한 run의 중복 실행은 `run_in_progress`로 거절됩니다. 거절된 시도는
 자체 진단 ID를 사용하므로 진행 상황 조회에는 원래 run ID를 보관하세요.
-여러 프로세스나 Redis 사이의 중복 실행 방지는 애플리케이션에서 처리해야 합니다.
+여러 프로세스가 하나의 Redis를 공유하면 아래의 실행권 관리를 사용하세요.
 외부 쓰기에는 업무별 중복 방지 키를 사용하세요.
 
 커스텀 출력 codec은 판단 기준을 JSON 형태의 `configuration` 매핑으로 선언하세요.
@@ -199,8 +199,71 @@ conversations = RedisConversationStore(
 checkpoints = RedisCheckpointStore(
     client=redis,
     ttl_seconds=24 * 60 * 60,
+    lease_ttl_seconds=30,
 )
 ```
+
+### 여러 워커의 실행권 관리
+
+`lease_ttl_seconds`는 워커가 갱신을 멈춘 뒤 Redis에서 실행권이 만료되기까지의
+시간입니다. 기본값은 `None`이며, 양의 정수로 설정하면 활성화됩니다.
+예시에서는 체크포인트를 하루 보관하고 실행권은 30초마다 만료되도록 설정합니다.
+워커는 실행 중 약 10초 간격으로 실행권을 갱신합니다. 실행권을 오래 유지해야 하는
+모델 호출에서도 갱신이 필요하므로 이벤트 루프를 차단하지 마세요.
+
+1. 모든 워커에서 같은 Redis 데이터베이스와 같은 체크포인트 접두사를 사용하세요.
+   구버전 워커를 먼저 종료하거나 새 접두사로 분리하세요. 실행권을 사용해 저장한
+   체크포인트는 이 버전에서 실행권을 끄고 재개할 수 없습니다.
+2. Redis에서 `EVAL`과 스크립트가 사용하는 명령, 체크포인트 및
+   `moduagent:run-lease:*` 키에 대한 접근이 필요합니다. 여기에 제시한 방식은
+   단일 Redis를 대상으로 합니다. 다중 키 스크립트가 서로 다른 슬롯에 걸칠 수
+   있으므로 Redis Cluster는 지원하지 않습니다.
+3. 한 워커 안에서는 체크포인트와 대화 저장소에 같은 Redis 클라이언트 객체를
+   주입하세요. 그러면 대화 추가와 실행권 확인도 한 번에 처리합니다.
+   다른 클라이언트나 별도 DB는 쓰기 직전에 실행권을 확인하고 `append_once`에
+   의존합니다. 두 저장소 사이에 원자성을 보장할 수 없습니다.
+4. 체크포인트 보관 기간은 예상 실행 시간과 장애 복구 시간보다 길게 설정하세요.
+   실행권 갱신은 체크포인트 보관 기간을 연장하지 않습니다. 스트림 사용 후에는
+   `aclose()`로 닫아 실행권을 반환하세요.
+
+| 오류 코드 | 애플리케이션 처리 |
+| --- | --- |
+| `run_in_progress` | 기존 워커의 진행 상황을 원래 실행 ID로 조회합니다. |
+| `run_lease_unavailable` | Redis 연결과 명령 권한을 확인합니다. 보호 설정을 끄고 재시도하지 않습니다. |
+| `run_lease_lost` | 다른 워커와 외부 처리 결과를 확인한 후 복구 여부를 판단합니다. |
+
+실행권 범위는 같은 실행 ID입니다. 서로 다른 실행으로 들어온 같은 업무나
+이미 외부에 전달된 요청까지 취소해 주지는 않습니다. Redis 장애 조치 시 키가
+유실되거나 두 서버가 동시에 쓰기를 허용하는 상황도 별도 대비가 필요합니다.
+
+### 외부 쓰기의 중복 방지
+
+`ToolExecutionContext.idempotency_key`는 실행 ID, 도구 호출 묶음의 순번,
+도구 호출 ID로 계산합니다. 같은 도구 호출의 재시도에서는 동일합니다.
+모델이 다음 묶음에서 같은 호출 ID를 사용하면 다른 키를 발급합니다.
+런타임 밖에서 직접 만든 컨텍스트에는 키가 없을 수 있습니다.
+
+```python
+from moduagent import ToolExecutionContext, tool
+
+
+def ticket_tool(ticket_api):
+    @tool(side_effect_level="write")
+    async def create_ticket(title: str, context: ToolExecutionContext) -> str:
+        """Create a ticket using the external service's deduplication support."""
+        key = context.idempotency_key
+        if not key:
+            raise RuntimeError("missing idempotency key")
+        return await ticket_api.create(title=title, idempotency_key=key)
+
+    return create_ticket
+```
+
+외부 서비스가 키와 처리 결과를 원자적으로 보관해야 중복 쓰기를 막을 수 있습니다.
+새 요청에도 같은 티켓을 구분해야 한다면 별도의 업무 식별자를 사용하세요.
+실제 중복 방지 동작을 확인한 도구에만 자동 재시도를 허용하세요.
+
+### 저장 기간과 호환성
 
 대화 TTL과 checkpoint TTL은 독립적입니다. resume 대상 run보다 checkpoint TTL이 짧지 않게 설정하세요.
 

@@ -88,6 +88,7 @@ def _scoped_tool_context(
         metadata=metadata,
         tool_call_id=call.id,
         attempt=1,
+        _before_invoke=None,
     )
 
 
@@ -687,7 +688,6 @@ class ToolRuntime:
             # Ownership failures must never enter the Tool retry loop.
             if context._before_invoke is not None:
                 await context._before_invoke()
-                attempt_context = replace(attempt_context, _before_invoke=None)
             try:
                 invocation = self._invoke_tool(tool, arguments, attempt_context)
                 value = (
