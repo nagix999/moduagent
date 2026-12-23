@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from moduagent.approvals import ApprovalPolicy
 from moduagent.errors import ConfigurationError, OutputValidationError
+from moduagent.resume_context import ResumeContextPolicy
 
 if TYPE_CHECKING:
     from moduagent.runtime.context import RunContext
@@ -100,6 +101,7 @@ class ExecutionPolicy:
     max_regenerations: int = 0
     allow_replan: bool = False
     approval: ApprovalPolicy | None = None
+    resume_context: ResumeContextPolicy | None = None
 
     def __post_init__(self) -> None:
         for value in (self.name, self.version):
@@ -115,6 +117,11 @@ class ExecutionPolicy:
             raise ConfigurationError("max_regenerations must be a nonnegative integer")
         if self.approval is not None and not isinstance(self.approval, ApprovalPolicy):
             raise ConfigurationError("approval must be an ApprovalPolicy")
+        if self.resume_context is not None and (
+            self.approval is None
+            or not isinstance(self.resume_context, ResumeContextPolicy)
+        ):
+            raise ConfigurationError("resume_context requires approval and a policy")
         if type(self.allow_replan) is not bool:
             raise ConfigurationError("allow_replan must be a bool")
 
@@ -125,6 +132,16 @@ class ExecutionPolicy:
             "hooks": [key for key in _HOOKS if getattr(self, key) is not None],
             "max_regenerations": self.max_regenerations,
             "allow_replan": self.allow_replan,
+            **(
+                {
+                    "resume_context": {
+                        "name": self.resume_context.name,
+                        "version": self.resume_context.version,
+                    }
+                }
+                if self.resume_context
+                else {}
+            ),
             **(
                 {
                     "approval": {

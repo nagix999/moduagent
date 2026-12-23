@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import InitVar, dataclass, field
+from dataclasses import InitVar, dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +15,7 @@ from moduagent.execution.base import (
     ExecutionBudget,
     FinalizationResult,
 )
-from moduagent.messages import ToolCall
+from moduagent.messages import Message, MessageRole, ToolCall
 from moduagent.models import ModelChunk, ModelClient, ModelRequest, ModelResponse
 from moduagent.persistence import CheckpointStore, RedisCheckpointStore
 from moduagent.runtime._checkpoint_writer import CheckpointWriter
@@ -214,6 +214,23 @@ class RuntimeServices:
         protected_from: int | None = None,
     ) -> ModelRequest:
         normalize_skill_resource_messages(context.run)
+        if context.run.restored_context:
+            # Keep application data at user privilege and away from tool pairs.
+            messages = list(request.messages)
+            index = next(
+                (i for i, m in enumerate(messages) if m.role is not MessageRole.SYSTEM),
+                len(messages),
+            )
+            messages.insert(
+                index,
+                Message.user(
+                    context.run.restored_context,
+                    metadata={"moduagent.ephemeral": True},
+                ),
+            )
+            request = replace(request, messages=tuple(messages))
+            if protected_from is None or protected_from > index:
+                protected_from = index
         prepared, memory_event = await self.memory.prepare(
             context.run,
             request,

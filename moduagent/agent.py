@@ -4,7 +4,7 @@ import hashlib
 import inspect
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import fields
 from types import MappingProxyType
@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from moduagent._batch import run_batch
+from moduagent._batch import iter_batch, run_batch
 from moduagent.composition import (
     AgentSpec,
     ExecutionProfile,
@@ -381,6 +381,7 @@ class Agent:
         *,
         session_id: str | None = None,
         user_context: Mapping[str, Any] | None = None,
+        store_history: bool = True,
         resume_run_id: str | None = None,
         skills: Iterable[str] = (),
         skill_mode: str | None = None,
@@ -389,6 +390,7 @@ class Agent:
             text,
             session_id=session_id,
             user_context=user_context,
+            store_history=store_history,
             resume_run_id=resume_run_id,
             skills=skills,
             skill_mode=skill_mode,
@@ -402,6 +404,7 @@ class Agent:
         max_concurrency: int = 4,
         session_ids: Sequence[str] | None = None,
         user_context: Mapping[str, Any] | None = None,
+        store_history: bool = True,
     ) -> list[AgentResult]:
         """Run independent inputs with bounded concurrency, preserving input order.
 
@@ -414,7 +417,28 @@ class Agent:
             max_concurrency=max_concurrency,
             session_ids=session_ids,
             user_context=user_context,
+            store_history=store_history,
         )
+
+    async def iter_many(
+        self,
+        texts: Iterable[str] | AsyncIterable[str],
+        *,
+        max_concurrency: int = 4,
+        user_context: Mapping[str, Any] | None = None,
+        store_history: bool = False,
+    ) -> AsyncIterator[tuple[int, AgentResult]]:
+        """Yield (input index, result) as runs finish. Close early with aclosing."""
+        results = iter_batch(
+            self.run,
+            texts,
+            max_concurrency=max_concurrency,
+            user_context=user_context,
+            store_history=store_history,
+        )
+        async with aclosing(results):
+            async for item in results:
+                yield item
 
     async def ask(
         self,
@@ -422,6 +446,7 @@ class Agent:
         *,
         session_id: str | None = None,
         user_context: Mapping[str, Any] | None = None,
+        store_history: bool = True,
         resume_run_id: str | None = None,
         skills: Iterable[str] = (),
         skill_mode: str | None = None,
@@ -432,6 +457,7 @@ class Agent:
             text,
             session_id=session_id,
             user_context=user_context,
+            store_history=store_history,
             resume_run_id=resume_run_id,
             skills=skills,
             skill_mode=skill_mode,
@@ -444,6 +470,7 @@ class Agent:
         *,
         session_id: str | None = None,
         user_context: Mapping[str, Any] | None = None,
+        store_history: bool = True,
         resume_run_id: str | None = None,
         skills: Iterable[str] = (),
         skill_mode: str | None = None,
@@ -453,6 +480,7 @@ class Agent:
             text,
             session_id=session_id,
             user_context=user_context,
+            store_history=store_history,
             resume_run_id=resume_run_id,
             skills=skills,
             skill_mode=skill_mode,
@@ -465,6 +493,7 @@ class Agent:
         *,
         session_id: str | None = None,
         user_context: Mapping[str, Any] | None = None,
+        store_history: bool = True,
         skills: Iterable[str] = (),
         skill_mode: str | None = None,
     ) -> AsyncIterator[str]:
@@ -473,6 +502,7 @@ class Agent:
             text,
             session_id=session_id,
             user_context=user_context,
+            store_history=store_history,
             skills=skills,
             skill_mode=skill_mode,
             include_internal=False,
@@ -513,6 +543,7 @@ class Agent:
         *,
         session_id: str | None = None,
         user_context: Mapping[str, Any] | None = None,
+        store_history: bool = True,
         resume_run_id: str | None = None,
         skills: Iterable[str] = (),
         skill_mode: str | None = None,
@@ -523,6 +554,7 @@ class Agent:
             text,
             session_id=session_id,
             user_context=user_context,
+            store_history=store_history,
             resume_run_id=resume_run_id,
             skills=skills,
             skill_mode=skill_mode,
@@ -535,9 +567,11 @@ class Agent:
         *,
         session_id: str,
         user_context: Mapping[str, Any] | None = None,
+        store_history: bool = True,
     ) -> AgentResult:
         return await self.run(
             "",
+            store_history=store_history,
             session_id=session_id,
             user_context=user_context,
             resume_run_id=run_id,
@@ -932,6 +966,7 @@ class Agent:
         resume_run_id: str | None,
         skills: Iterable[str],
         skill_mode: str | None,
+        store_history: bool = True,
     ) -> RunRequest:
         if not isinstance(text, str):
             raise TypeError("agent input must be a string")
@@ -956,6 +991,7 @@ class Agent:
             resume_run_id=resume_run_id,
             requested_skills=requested_skills,
             skill_mode=resolved_skill_mode,
+            store_history=store_history,
         )
 
 

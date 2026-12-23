@@ -135,9 +135,14 @@ class AgentRuntime(_RuntimeSupport):
                     run_store=run_store,
                 )
                 context = checkpoint.to_context()
+                if not request.store_history:
+                    context.policy_state["_moduagent_no_history"] = True
                 context.request = replace(
                     context.request,
                     user_context=copy.deepcopy(dict(request.user_context)),
+                    store_history=not context.policy_state.get(
+                        "_moduagent_no_history", False
+                    ),
                     delegation_context=request.delegation_context,
                     budget_ledger=request.budget_ledger,
                     budget_lease=request.budget_lease,
@@ -434,6 +439,8 @@ class AgentRuntime(_RuntimeSupport):
     ) -> tuple[Message, ...]:
         """Load from the store and loader validated together before this read."""
 
+        if not request.store_history:
+            return ()
         store = self.conversation_store
         if loader is None:
             history = await self._persistence_within(
@@ -650,6 +657,8 @@ class AgentRuntime(_RuntimeSupport):
             budget_ledger=request.budget_ledger,
             budget_lease=request.budget_lease,
         )
+        if not request.store_history:
+            context.policy_state["_moduagent_no_history"] = True
         return context
 
     def _engine_spec(self, identity: AgentIdentity) -> Mapping[str, Any]:
