@@ -4,6 +4,7 @@ import json
 from collections.abc import Mapping
 from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
+from moduagent._schemas import ModelSchemaCache
 from moduagent.decision.planning import StepResult
 from moduagent.messages import Message
 
@@ -38,6 +39,7 @@ class PydanticOutputCodec(Generic[T]):
             or callable(getattr(model, "parse_raw", None))
         ):
             raise TypeError("model must be a Pydantic model class")
+        self._schemas = ModelSchemaCache()
         self.model_type = model
         # Compatibility alias for code that treats the supplied class as a model.
         self.model = model
@@ -45,7 +47,7 @@ class PydanticOutputCodec(Generic[T]):
     def schema(self) -> Mapping[str, Any]:
         schema_method = getattr(self.model_type, "model_json_schema", None)
         if callable(schema_method):
-            return schema_method()
+            return self._schemas.get(self.model_type)
         # Kept for Pydantic v1 compatible adapters.
         return self.model_type.schema()  # type: ignore[attr-defined, no-any-return]
 

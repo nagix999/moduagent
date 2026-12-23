@@ -230,7 +230,10 @@ class EventDispatcher:
 
         if not isinstance(event, AgentEvent):
             raise TypeError("event must be an AgentEvent")
-        if event.type not in _PUBLIC_STREAM_EVENT_TYPES:
+        if (
+            event.visibility is not EventVisibility.INTERNAL
+            and event.type not in _PUBLIC_STREAM_EVENT_TYPES
+        ):
             event = replace(event, visibility=EventVisibility.INTERNAL)
         run = self._run(event.run_id)
         if event.event_id in run.reserved or event.event_id in run.published:

@@ -371,6 +371,7 @@ class AgentResult:
     finish_reason: FinishReason
     error: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    session_id: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def approval_id(self) -> str | None:
@@ -427,6 +428,7 @@ class AgentResult:
             ),
             error_summary=self.error_summary,
             recovery_action=self.recovery_action or "STOP",
+            approval_id=self.approval_id,
         )
 
     def unwrap(self) -> Any:

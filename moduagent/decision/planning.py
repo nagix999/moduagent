@@ -19,6 +19,7 @@ from typing import (
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from moduagent._schemas import ModelSchemaCache
 from moduagent.decision.base import DecisionKind, ExecutionDecision
 from moduagent.messages import Message, ToolCall
 from moduagent.models import (
@@ -229,6 +230,9 @@ class StepResult(BaseModel):
     uncertainties: list[str] = Field(default_factory=list)
     missing_inputs: list[str] = Field(default_factory=list)
     completion_evidence: list[str] = Field(default_factory=list)
+
+
+_STEP_SCHEMA = ModelSchemaCache()
 
 
 def step_result_ref(result: StepResult) -> str:
@@ -1467,7 +1471,7 @@ class PlanAndExecutePolicy:
 
     @staticmethod
     def step_result_schema() -> Mapping[str, Any]:
-        return StepResult.model_json_schema()
+        return _STEP_SCHEMA.get(StepResult)
 
     async def decide(
         self, context: RunContext, response: ModelResponse

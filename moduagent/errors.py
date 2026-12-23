@@ -36,13 +36,21 @@ class AgentRunError(ModuAgentError, RuntimeError):
         finish_reason: str,
         error_summary: Mapping[str, Any] | None = None,
         recovery_action: str = "STOP",
+        approval_id: str | None = None,
     ) -> None:
         self.run_id = _safe_error_text(run_id, limit=256) or "unknown"
         self.finish_reason = _safe_error_text(finish_reason, limit=64) or "error"
         self.error_summary = MappingProxyType(_safe_agent_error_summary(error_summary))
         self.category = self.error_summary.get("category")
         self.code = self.error_summary.get("code")
+        self.validation_code = self.error_summary.get("validation_code")
+        self.validation_action = self.error_summary.get("validation_action")
         self.recovery_action = recovery_action
+        self.approval_id = (
+            _safe_error_text(approval_id, limit=128)
+            if self.finish_reason == "waiting_for_approval"
+            else None
+        )
         self.retryable = self.error_summary.get("retryable")
         self.resumable = self.error_summary.get("resumable")
         self.failure_id = self.error_summary.get("failure_id")
