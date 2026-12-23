@@ -262,7 +262,12 @@ async def verify_store(
     elif kind == "conversation":
         checks = {"conversation_methods": _methods(store, "load", "append", "clear")}
         try:
-            once = getattr(store, "supports_idempotent_append", False) is True
+            once = (
+                getattr(
+                    store, "supports_idempotent_append", _methods(store, "append_once")
+                )
+                is True
+            )
             if once:
                 checks["append_once"] = _methods(store, "append_once")
         except Exception:

@@ -11,6 +11,15 @@ from moduagent.messages import FinishReason
 from moduagent.runtime.context import AgentResult
 
 
+_COUNTERS = (
+    "tool_failures",
+    "tool_rejected",
+    "tool_invocations",
+    "tool_successes",
+    "tool_requests",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class Comparison:
     baseline: str
@@ -47,6 +56,11 @@ class RunReport:
     tool_order: tuple[str, ...]
     check_passed: bool | None = None
     tool_success: tuple[bool, ...] | None = None
+    tool_failures: int | None = None
+    tool_rejected: int | None = None
+    tool_invocations: int | None = None
+    tool_successes: int | None = None
+    tool_requests: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.version, str) or not self.version.strip():
@@ -79,6 +93,10 @@ class RunReport:
         ):
             if type(count) is not int or count < 0:
                 raise ValueError("invalid counter")
+        for key in _COUNTERS:
+            value = getattr(self, key)
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError("invalid tool counter")
         seconds = self.duration_seconds
         try:
             valid = type(seconds) in (int, float) and math.isfinite(seconds)
@@ -114,6 +132,7 @@ class RunReport:
             tuple(t["tool_name"] for t in trace if "tool_name" in t),
             check_passed,
             outcomes if trace and len(outcomes) == len(trace) else None,
+            **{key: counters.get(key) for key in _COUNTERS},
         )
 
     def to_json(self) -> str:
@@ -123,6 +142,8 @@ class RunReport:
     def from_json(cls, text: str) -> RunReport:
         data = json.loads(text)
         if isinstance(data, dict):
+            for key in _COUNTERS:
+                data.setdefault(key, None)
             outcomes = data.setdefault("tool_success", None)
             if isinstance(outcomes, list):
                 data["tool_success"] = tuple(outcomes)
@@ -144,6 +165,16 @@ class RunReport:
                 "check_passed",
             )
             if getattr(self, key) != getattr(baseline, key)
+        )
+        # Keep the detailed trace difference once when available. Compare
+        # counts independently when the public stream omits tool traces.
+        changed += tuple(
+            key
+            for key in _COUNTERS
+            if getattr(self, key) != getattr(baseline, key)
+            and not (
+                "tool_success" in changed and key in ("tool_successes", "tool_failures")
+            )
         )
         return Comparison(
             baseline.version,

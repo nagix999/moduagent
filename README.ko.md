@@ -11,7 +11,7 @@ ModuAgent는 자체 모델 엔드포인트와 Python 함수를 바탕으로 AI �
 계획-실행(Plan-and-Execute), 체크포인트 복구, 스킬, 관측성 기능을 추가할 수
 있습니다.
 
-> 현재 버전: **0.17.0** · 상태: **Alpha** · Python **3.10+** · **MIT License**
+> 현재 버전: **0.17.1** · 상태: **Alpha** · Python **3.10+** · **MIT License**
 
 ModuAgent를 처음 사용한다면 아래의 짧은 다섯 단계를 따라갑니다. 이 단계는
 안정된 Quick API를 사용하며, 고급 조합에는 명시적인 구성 요소 API를 그대로
@@ -106,10 +106,10 @@ ModuAgent에는 Python 3.10 이상이 필요합니다. 접근 가능한 모델 �
 패키지를 설치합니다.
 
 ```bash
-python -m pip install "moduagent==0.17.0"
+python -m pip install "moduagent==0.17.1"
 ```
 
-패키지 인덱스에 아직 `0.17.0`가 없고 이미 0.17 소스를 체크아웃했다면 저장소
+패키지 인덱스에 아직 `0.17.1`가 없고 이미 0.17 소스를 체크아웃했다면 저장소
 루트에서 설치합니다.
 
 ```bash

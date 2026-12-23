@@ -19,6 +19,7 @@ from moduagent.decision.planning import (
     PlanAndExecutePolicy,
     PlanStep,
     PlanStepStatus,
+    RunPhase,
     _STEP_VALIDATION_CODES,
     _STEP_VALIDATION_LOCATIONS,
 )
@@ -680,6 +681,8 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
         }
         counted_calls = sum(call.name not in exempt_tools for call in calls)
         if context.run.tool_call_count + counted_calls > budget.max_tool_calls:
+            context.run.count_tools("tool_requests", len(calls))
+            context.run.count_tools("tool_rejected", len(calls))
             legacy = state.to_legacy()
             legacy.validation_error = "tool call limit exceeded"
             for call in calls:
@@ -830,8 +833,12 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                     metadata={"moduagent.ephemeral": True},
                 )
             )
+        writes = (
+            recovery_decision.kind is not ToolRecoveryDecisionKind.REPAIR
+            and context.run.policy_state.get("_moduagent_outcome_keys")
+        )
         context.run.metadata["_moduagent_resume_safety"] = (
-            "manual_required" if outcome.success_count else "resumable"
+            "manual_required" if outcome.success_count or writes else "resumable"
         )
         previous_recovery_state = state.tool_recovery
         state.tool_recovery = recovery_state
@@ -845,13 +852,22 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
         finally:
             state.tool_recovery = previous_recovery_state
         self._sync_legacy(context, state)
-        observed = await asyncio.wait_for(
-            self.policy.observe(
-                context.run,
-                self._policy_result_projection(outcome),
-            ),
-            timeout=services.remaining_seconds(context),
-        )
+        try:
+            observed = await asyncio.wait_for(
+                self.policy.observe(
+                    context.run,
+                    self._policy_result_projection(outcome),
+                ),
+                timeout=services.remaining_seconds(context),
+            )
+        except BaseException:
+            # A failed revision can commit FAILED and then raise. Do not
+            # checkpoint the old STEP_RESULT or copy a partial transition.
+            legacy = context.run.execution_state
+            if isinstance(legacy, ExecutionState) and legacy.phase is RunPhase.FAILED:
+                context.run.metadata["_moduagent_resume_safety"] = "not_resumable"
+                self._pull_state(context, state)
+            raise
         state = self._pull_state(context, state)
         observed = self._reconcile_recovery(
             context,

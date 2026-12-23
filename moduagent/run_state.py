@@ -42,6 +42,7 @@ def checkpoint_action(
     approval: str | None,
     attempted: bool,
     completed: bool,
+    review: bool = False,
 ) -> str:
     if approval in {"rejected", "invalidated", "expired"}:
         return "STOP"
@@ -55,6 +56,6 @@ def checkpoint_action(
         return "RESUME"
     if attempted:
         return "RECONCILE"
-    if safety == "manual_required":
+    if review or safety == "manual_required":
         return "MANUAL_REVIEW"
     return "STOP"
