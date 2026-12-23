@@ -11,7 +11,9 @@ ModuAgent는 자체 모델 엔드포인트와 Python 함수를 바탕으로 AI �
 계획-실행(Plan-and-Execute), 체크포인트 복구, 스킬, 관측성 기능을 추가할 수
 있습니다.
 
-> 현재 버전 **0.20.2** / **Alpha** / Python **3.10+** / **MIT License**
+> 현재 버전 **0.21.0** / **Alpha** / Python **3.10+** / **MIT License**
+
+진행 중인 작업을 이전하기 전에 [0.21 호환성과 업그레이드](https://github.com/nagix999/moduagent/blob/main/docs/compatibility.ko.md)를 확인하세요.
 
 ModuAgent를 처음 사용한다면 아래의 짧은 다섯 단계를 따라갑니다. 이 단계는
 안정된 Quick API를 사용하며, 고급 조합에는 명시적인 구성 요소 API를 그대로
@@ -106,10 +108,10 @@ ModuAgent에는 Python 3.10 이상이 필요합니다. 접근 가능한 모델 �
 패키지를 설치합니다.
 
 ```bash
-python -m pip install "moduagent==0.20.2"
+python -m pip install "moduagent==0.21.0"
 ```
 
-패키지 인덱스에 아직 `0.20.2`이 없고 이미 0.20 소스를 체크아웃했다면 저장소
+패키지 인덱스에 아직 `0.21.0`이 없고 이미 0.21 소스를 체크아웃했다면 저장소
 루트에서 설치합니다.
 
 ```bash
@@ -631,7 +633,7 @@ provider metadata, provider가 만든 call ID는 보호 장치 상태에 저장�
 
 ## 프레임워크의 책임 범위
 
-ModuAgent 0.6에는 도메인 Recipe, Workflow DSL, 데이터베이스 추상화, SQL 생성
+ModuAgent에는 도메인 Recipe, Workflow DSL, 데이터베이스 추상화, SQL 생성
 또는 보고서 전용 동작이 포함되지 않습니다. 프레임워크는 구성 요소를 조합하고
 실행하며, 애플리케이션은 다음을 직접 담당합니다.
 
@@ -709,7 +711,7 @@ session이 길어지면 운영 endpoint의 context window를 초과할 수 있�
 `CachingTokenCounter`로 감쌉니다. cache에는 크기가 제한된 keyed digest와
 성공한 token 수만 저장됩니다.
 
-긴 영속 session에는 0.6의 `DurableSummarizingConversationMemoryPolicy`를 사용할
+긴 영속 session에는 `DurableSummarizingConversationMemoryPolicy`를 사용할
 수 있습니다. 이 정책은 monotonic summary cursor 다음의 paginated tail만 읽고,
 tenant/Agent/session/policy가 결합된 summary v2 snapshot을 compare-and-swap으로
 저장합니다. 전체 blob을 읽은 뒤 page처럼 자르는 호환 fallback은 거부하며,
@@ -1004,7 +1006,7 @@ async def resume_if_safe() -> None:
 `InMemoryCheckpointStore`는 동일한 프로세스 안에서의 복구만 보여 주는
 예제입니다. 프로세스가 종료되면 모든 체크포인트가 사라집니다.
 
-ModuAgent 0.6은 checkpoint envelope v5와 event envelope v2를 기록하며 built-in
+ModuAgent는 checkpoint envelope v5와 event envelope v2를 기록하며 built-in
 Engine state는 v1을 유지합니다. `migrate_checkpoint_payload()`를 통해 checkpoint
 v1-v4를 읽을 수 있지만 0.5.x는 v5를 읽지 못합니다. Durable Context Memory는
 독립된 summary schema v2를 사용합니다. 서로 다른 버전의 worker가 같은 저장
@@ -1121,9 +1123,8 @@ print(spec.to_dict(include_instructions=False))
 - 도구의 부작용을 검토한 뒤에만 재시도 또는 변경된 인자를 사용한 복구가
   안전하다고 선언합니다.
 - 모든 Production 도구를 `none`, `read`, `advisory`, `write` 중 하나로
-  분류합니다. 0.6 Production profile은 앞의 세 분류만 허용하고 검증 후 Tool
-  registry를 동결합니다. write 도구는 향후 실제 승인 집행 계층이 제공될 때까지
-  fail closed됩니다.
+  분류합니다. `ProductionProfile`은 검증 후 도구 등록을 동결합니다.
+  승인 정책이 있어도 `write` 또는 변경 작업으로 명시한 도구는 차단합니다.
 - 같은 Python 프로세스에 로드된 model, Tool, adapter, composition 코드는 신뢰된
   배포 코드로 취급합니다. Registry 동결은 지원되는 검증 후 교체 API를 막지만,
   객체를 직접 변조하거나 프로세스를 monkey patch하는 코드를 격리하는 sandbox는

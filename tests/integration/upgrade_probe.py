@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 import moduagent as m
-from moduagent.testing import ScriptedModel, ScriptedTool
+from moduagent.testing import RunReport, ScriptedModel, ScriptedTool
 
 
 async def interrupted_plan(directory: Path, prepare: bool) -> None:
@@ -55,6 +55,7 @@ async def carried_counts(directory: Path, prepare: bool) -> None:
     """Count across a read and a separate reviewed write, without replay."""
     path = directory / "counts.json"
     origin = directory / "source.txt"
+    report_path = directory / "report.json"
     store = m.InMemoryCheckpointStore()
     model = (
         ScriptedModel(m.ToolCall("a", "lookup"), m.ToolCall("b", "save"))
@@ -81,9 +82,21 @@ async def carried_counts(directory: Path, prepare: bool) -> None:
             snapshot = await store.load_snapshot(paused.run_id)
             path.write_text(snapshot.to_json(), encoding="utf-8")
             origin.write_text(m.__version__, encoding="utf-8")
+            report_path.write_text(
+                RunReport.from_result(paused).to_json(), encoding="utf-8"
+            )
             return
 
-        from moduagent.testing import RunReport, verify_scenario
+        from moduagent.testing import verify_scenario
+
+        # Read the real previous serializer's output, not a reconstructed fixture.
+        raw = report_path.read_text(encoding="utf-8")
+        prior = RunReport.from_json(raw)
+        assert prior.version == origin.read_text(encoding="utf-8")
+        assert prior.finish_reason == "waiting_for_approval"
+        assert prior.tool_order == ("lookup",) and prior.tool_calls == 1
+        assert prior.tool_invocations == json.loads(raw).get("tool_invocations")
+        assert RunReport.from_json(prior.to_json()) == prior
 
         snapshot = m.RunSnapshot.from_json(path.read_bytes())
         await store.save_snapshot(snapshot)

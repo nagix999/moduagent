@@ -33,11 +33,11 @@ moduagent check-model ollama --live --streaming --structured-output
 
 ## 업그레이드와 장애 훈련
 
-저장소의 `Runtime compatibility` 워크플로는 모델 관련 PR이나 수동 실행에서
-독립된 CPU 서버를 띄웁니다. 이전에 배포된 패키지 네 버전으로 만든 승인 대기
-스냅샷과 SQLite 승인 기록을 새 패키지로 이어서 처리합니다. 같은 설정을 유지한
-표준 실행 한 가지를 검사합니다. 도구 스키마나 승인 정책이 바뀌면 기존 작업을
-이전 버전에서 마무리하거나 별도 저장 공간을 사용하세요.
+[호환성 검사](../.github/workflows/runtime-compatibility.yml)는 지정된 경로의 PR과
+수동 실행에서 두 로컬 모델 서버와 이전 배포본을 검사합니다. 승인 대기, 읽기 후 승인,
+불확실한 Plan 쓰기와 이전 보고서가 대상입니다. 도구 구성과 정책이 달라진 실행은
+기존 작업자에서 마무리하거나 별도 저장 공간으로 분리하세요.
+[지원 버전과 전환 절차](compatibility.ko.md)를 확인하세요.
 
 | 중단 지점 | 재시작 후 확인할 항목 |
 | --- | --- |
@@ -355,9 +355,12 @@ def ticket_tool(ticket_api):
 
 `RedisConversationStore`는 list mode와 `EVAL`을 제공하는 client에서 atomic `append_once`를 지원합니다. `get/set` fallback 또는 `EVAL`이 없는 client는 checkpointed Agent에 사용할 수 없습니다. DB adapter는 repository의 단일 transaction/unique constraint로 `append_messages_once(session_id, idempotency_key, rows, digest) -> bool`을 구현하세요.
 
-0.4는 outer schema v4와 Engine별 `state_version`을 분리합니다. v1-v3 checkpoint는 읽을 때 복사·검증 후 v4로 migration하며 원본 payload를 변경하지 않습니다. pending repair는 원래 실패 call을 재실행하지 않고 repair turn에서 재개하고, 의미가 불명확한 partial batch는 fail closed합니다. v4를 v3로 downgrade하지 않습니다. 0.5는 outer schema를 올리지 않고 model guard의 카운터, run별 salt와 HMAC-SHA-256 digest를 compatibility policy state에 추가하므로 0.5에서 생성한 checkpoint를 resume하면 이미 소비한 model turn과 no-progress streak를 이어갑니다. 새 guard 한도는 Agent fingerprint에도 포함되므로 일반적인 0.4 active checkpoint는 0.5 worker에서 fail closed합니다. 먼저 0.4 worker에서 active run을 drain하거나 버전별 worker/store namespace에 고정하세요. checkpointing이 활성화된 모델 시도는 provider 호출 직전 durable하게 예약되며, 저장에 실패한 시도는 provider에 전송되지 않습니다.
-
-같은 `run_id`와 `session_id`, 호환되는 Agent fingerprint, Engine ID와 state version으로만 resume하세요. 배포 전 [0.4 마이그레이션](migration-0.4.md)의 fixture 검증과 [0.5 마이그레이션](migration-0.5.md)의 model guard rolling 배포 점검을 실행하는 것이 좋습니다.
+현재 체크포인트는 v5이며 엔진의 `state_version`은 별도로 관리합니다.
+v1~v4 저장본은 원본을 변경하지 않고 변환합니다. 형식 이전과 실행 재개는 별도로 검사합니다.
+같은 실행 ID와 세션, 호환되는 에이전트 설정과 엔진, 권한이 필요합니다.
+중단된 쓰기는 상태와 외부 기록을 확인한 뒤 처리하세요.
+모델 요청은 체크포인트 저장이 활성화된 경우 전송 직전에 예산을 기록합니다.
+저장에 실패한 요청은 공급자에게 전송하지 않습니다.
 
 ## 이벤트와 관측성
 
@@ -441,7 +444,7 @@ Runtime 내부 이벤트 handoff는 bounded이며, 가득 차면 메모리를 �
 - `max_model_turns`와 `no_progress_model_turn_threshold`의 업무별 상한 검토
 - `max_model_turns`, `no_progress` terminal event와 alert routing 확인
 - Conversation·checkpoint TTL, backup, 암호화, tenant 격리 확인
-- v3 fixture의 v4 migration과 resume 테스트
+- 이전 버전 저장본의 v5 변환과 재개 허용 및 차단 테스트
 - public/internal event 분리와 sink 장애 격리 테스트
 - `python benchmarks/performance_v042.py --pretty` 기준 결과 보관 및 비교
 - 쓰기 Tool idempotency key와 downstream 중복 방어 확인
