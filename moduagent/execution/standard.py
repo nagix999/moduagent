@@ -9,7 +9,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from moduagent.approvals import ApprovalError
 from moduagent.decision import DecisionKind, ExecutionDecision
-from moduagent.errors import ModuAgentError
+from moduagent.errors import ModuAgentError, UncertainToolOutcome
 from moduagent.execution._approval import paused, request_approval, reviewed_calls
 from moduagent.execution._finalization import (
     FinalAnswer,
@@ -561,6 +561,7 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             except (
                 asyncio.CancelledError,
                 ApprovalError,
+                UncertainToolOutcome,
                 ResultRejectedError,
                 ValidatorExecutionError,
             ):

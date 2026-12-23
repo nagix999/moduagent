@@ -10,7 +10,7 @@ Start with a normal model or Tool-calling loop. Add bounded Context Memory,
 validated Pydantic output, strict Plan-and-Execute, checkpoint recovery,
 Skills, and observability only when your application needs them.
 
-> Current version: **0.17.1** · Status: **Alpha** · Python **3.10+** · **MIT License**
+> Current version: **0.18.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
 
 New to ModuAgent? Follow the five short steps below. They use the stable Quick
 API; the explicit component API remains available for advanced composition.
@@ -105,10 +105,10 @@ server; ModuAgent does not host a model itself.
 Install the package:
 
 ```bash
-python -m pip install "moduagent==0.17.1"
+python -m pip install "moduagent==0.18.0"
 ```
 
-If your package index does not contain `0.17.1` yet and you already have a 0.17
+If your package index does not contain `0.18.0` yet and you already have a 0.18
 source checkout, install it from the repository root:
 
 ```bash
@@ -310,6 +310,11 @@ parent/child session namespace. Because it forwards the parent's `session_id`,
 composing parent and child with the same
 `ConversationStore` object emits a warning: use separate stores for legacy
 delegation and do not treat it as a production isolation boundary.
+
+Explicit `side_effect_level="write"` tools now stop the default runtime on an
+uncertain failure. Check `RECONCILE` against application records before issuing
+another write. Such batches run in order even with parallel calls enabled.
+See the [lost reply example](examples/write_recovery.py) for per-call and business keys.
 
 ## Step 3: return validated structured output
 

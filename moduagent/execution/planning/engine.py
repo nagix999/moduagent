@@ -7,7 +7,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from moduagent.approvals import ApprovalError
 from moduagent.decision import DecisionKind, ExecutionDecision
-from moduagent.errors import ModuAgentError
+from moduagent.errors import ModuAgentError, UncertainToolOutcome
 from moduagent.output.validation import (
     ResultRejectedError,
     ToolRequirementError,
@@ -730,7 +730,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 allowed_tools=frozenset(step.allowed_tools),
                 repair_constraint=repair_constraint,
             )
-        except (asyncio.CancelledError, ApprovalError):
+        except (asyncio.CancelledError, ApprovalError, UncertainToolOutcome):
             raise
         except Exception as exc:
             error_message = (

@@ -306,6 +306,9 @@ def make_management_tools(
         timeout_seconds=3_600,
         max_result_bytes=16_384,
         side_effect_level="write",
+        # The management policy records the original diagnostic and stops
+        # before another model turn on any failed operation.
+        uncertain_outcome="continue",
     )
     async def apply_incremental_sync() -> dict[str, Any]:
         """Apply changed documents and publish one validated Milvus generation."""
@@ -320,6 +323,9 @@ def make_management_tools(
         timeout_seconds=3_600,
         max_result_bytes=16_384,
         side_effect_level="write",
+        # The management policy records the original diagnostic and stops
+        # before another model turn on any failed operation.
+        uncertain_outcome="continue",
     )
     async def rebuild_entire_index() -> dict[str, Any]:
         """Reparse every source and replace the active generation after validation."""
@@ -334,6 +340,9 @@ def make_management_tools(
         timeout_seconds=120,
         max_result_bytes=16_384,
         side_effect_level="write",
+        # The management policy records the original diagnostic and stops
+        # before another model turn on any failed operation.
+        uncertain_outcome="continue",
     )
     async def rollback_previous_generation() -> dict[str, Any]:
         """Restore the immediately preceding retained generation."""

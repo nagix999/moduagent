@@ -15,6 +15,7 @@ from moduagent.errors import (
     ModuAgentError,
     SkillError,
     ToolInvocationError,
+    UncertainToolOutcome,
 )
 from moduagent.execution._approval import consume_approval
 from moduagent.execution.base import EngineContext
@@ -31,6 +32,7 @@ from moduagent.runtime.context import RunContext, RunStatus
 from moduagent.runtime.events import AgentEvent, EventType, EventVisibility
 from moduagent.skills.runtime import SkillRuntime
 from moduagent.skills.tools import SKILL_RESOURCE_TOOL_NAMES
+from moduagent.tools.base import require_reconciliation
 from moduagent.tools import (
     FailureProjector,
     InternalToolFailure,
@@ -274,6 +276,8 @@ class ToolService:
         allowed_tools: frozenset[str] | None,
         repair_constraint: ToolRepairConstraint | None,
     ) -> ToolBatchOutcome:
+        if context.run.policy_failure is not None:
+            raise context.run.policy_failure
         if allowed_tools is not None:
             disallowed = sorted({call.name for call in calls}.difference(allowed_tools))
             if disallowed:
@@ -404,6 +408,27 @@ class ToolService:
                 context.run.count_tools("tool_failures")
             else:
                 context.run.count_tools("tool_rejected")
+        uncertain = False
+        if registry is not None and keys:
+            # Before dispatch all keys are candidates. A returned batch lets
+            # us exclude calls known to have never started.
+            unstarted = {
+                tool_context.for_call(item.call_id).idempotency_key
+                for item in outcome.results
+                if not item.attempts
+            }
+            state = context.run.policy_state
+            state["_moduagent_outcome_keys"] = [
+                key for key in state["_moduagent_outcome_keys"] if key not in unstarted
+            ]
+            uncertain = any(
+                item.attempts
+                and not item.success
+                and require_reconciliation(registry.get(item.tool_name))
+                for item in outcome.results
+            )
+            if uncertain:
+                context.run.metadata["_moduagent_resume_safety"] = "manual_required"
         if policy is not None:
             await policy.check(context.run, "after_tools", outcome.results, "act")
         context.result_contract.after_batch(context.run, outcome)
@@ -436,6 +461,10 @@ class ToolService:
             outcome.calls,
             outcome.results,
         )
+        if uncertain:
+            failure = UncertainToolOutcome("write outcome needs reconciliation")
+            context.run.policy_failure = failure
+            raise failure
         return outcome
 
     async def record_tool_result(
