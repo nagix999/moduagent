@@ -99,9 +99,7 @@ async def request_approval(
         raise ApprovalError("approval_delegation_unsupported")
     if not calls or len({c.id for c in calls}) != len(calls):
         raise ApprovalError("approval_invalid_input")
-    calls = await prepare(
-        context, calls, review=True, turns=turns, last_step=last_step
-    )
+    calls = await prepare(context, calls, review=True, turns=turns, last_step=last_step)
     approval_id = uuid.uuid4().hex
     expires = time.time() + policy.ttl_seconds
     binding = _binding(context, approval_id, calls, expires)
