@@ -241,7 +241,11 @@ class ModelService:
                 if not streaming:
                     yield ModelChunk(response=response)
                 return
-            except (asyncio.CancelledError, ResultRejectedError, ValidatorExecutionError):
+            except (
+                asyncio.CancelledError,
+                ResultRejectedError,
+                ValidatorExecutionError,
+            ):
                 self.progress.abandon(context)
                 raise
             except Exception as exc:

@@ -527,7 +527,11 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                     allowed_tools=None,
                     repair_constraint=None,
                 )
-            except (asyncio.CancelledError, ResultRejectedError, ValidatorExecutionError):
+            except (
+                asyncio.CancelledError,
+                ResultRejectedError,
+                ValidatorExecutionError,
+            ):
                 raise
             except Exception as exc:
                 error_message = (

@@ -105,7 +105,9 @@ def test_regeneration_is_bounded_private_and_tool_free(staged, budget):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("stage", ["before_model", "after_model", "before_tools", "after_tools"])
+@pytest.mark.parametrize(
+    "stage", ["before_model", "after_model", "before_tools", "after_tools"]
+)
 def test_hook_denial_precedes_next_operation_and_preserves_write_intent(stage):
     calls = []
 
@@ -163,7 +165,9 @@ def test_mutating_hook_sees_a_copy_and_regeneration_never_repeats_a_tool():
             "gate", "1", before_tools=check, max_regenerations=1
         ),
         validators=[
-            ResultValidator("only_ok", "1", lambda x, ctx: x == "ok" or decision("regenerate"))
+            ResultValidator(
+                "only_ok", "1", lambda x, ctx: x == "ok" or decision("regenerate")
+            )
         ],
     )
     assert asyncio.run(agent.run("Q")).unwrap() == "ok"
@@ -222,8 +226,12 @@ def completed(step):
 @pytest.mark.parametrize("allow,limit", [(True, 0), (False, 1), (True, 1)])
 def test_plan_final_validation_can_request_a_bounded_revision(allow, limit):
     model = Model(
-        plan("first"), completed("first"), "reject",
-        plan("next"), completed("next"), "ok",
+        plan("first"),
+        completed("first"),
+        "reject",
+        plan("next"),
+        completed("next"),
+        "ok",
     )
     agent = Agent.create(
         model=model,
@@ -232,7 +240,9 @@ def test_plan_final_validation_can_request_a_bounded_revision(allow, limit):
         limits=RunLimits(max_steps=2, max_replans=limit, max_model_turns=6),
         execution_policy=ExecutionPolicy("gate", "1", allow_replan=allow),
         validators=[
-            ResultValidator("check", "1", lambda x, ctx: x == "ok" or decision("replan"))
+            ResultValidator(
+                "check", "1", lambda x, ctx: x == "ok" or decision("replan")
+            )
         ],
     )
     result = asyncio.run(agent.run("Q"))

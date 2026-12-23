@@ -85,7 +85,9 @@ async def drive_engine(
                 outcome = emission.outcome
             else:
                 if outcome_only:
-                    raise ExecutionInvariantError("outcome-only engines cannot emit events")
+                    raise ExecutionInvariantError(
+                        "outcome-only engines cannot emit events"
+                    )
                 if emission.event.type in TERMINAL_EVENT_TYPES:
                     raise ExecutionInvariantError(
                         "terminal events are owned by RunCoordinator"

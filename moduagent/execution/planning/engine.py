@@ -514,9 +514,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
                 continue
 
             if decision.kind is DecisionKind.REPLAN:
-                async for event in self._revised(
-                    context, state, services, decision
-                ):
+                async for event in self._revised(context, state, services, decision):
                     yield event
                 continue
 

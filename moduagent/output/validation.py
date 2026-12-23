@@ -71,7 +71,9 @@ class ValidatorExecutionError(OutputValidationError):
     """The application check raised or returned an invalid decision."""
 
 
-PolicyCheck = Callable[..., bool | ValidationResult | Awaitable[bool | ValidationResult]]
+PolicyCheck = Callable[
+    ..., bool | ValidationResult | Awaitable[bool | ValidationResult]
+]
 _HOOKS = ("before_model", "after_model", "before_tools", "after_tools")
 
 
