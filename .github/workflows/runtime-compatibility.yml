@@ -1,0 +1,89 @@
+name: Runtime compatibility
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/runtime-compatibility.yml
+      - moduagent/models/**
+      - moduagent/testing/contracts.py
+      - moduagent/cli.py
+      - tests/integration/test_live_models.py
+      - tests/integration/upgrade_probe.py
+      - benchmarks/operations.py
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install .
+      - name: Resume reviews prepared by published releases
+        run: |
+          for version in 0.14.0 0.14.1 0.15.0 0.16.0; do
+            prior=$(mktemp -d)
+            data=$(mktemp -d)
+            python -m pip install --no-deps --only-binary=:all: --target "$prior" "moduagent==$version"
+            PYTHONPATH="$prior" python -B tests/integration/upgrade_probe.py prepare "$data"
+            python -B tests/integration/upgrade_probe.py resume "$data"
+          done
+      - name: Measure an offline bounded batch
+        run: python -m benchmarks.operations --count 1000 --concurrency 8
+
+  servers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [vllm, ollama]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install '.[test]'
+      - name: Start an isolated CPU server and test native and CLI clients
+        env:
+          PROVIDER: ${{ matrix.provider }}
+          VLLM_BASE_URL: http://127.0.0.1:8000/v1
+          VLLM_MODEL: HuggingFaceTB/SmolLM2-135M-Instruct
+          OLLAMA_BASE_URL: http://127.0.0.1:11434
+          OLLAMA_MODEL: smollm2:135m
+        run: |
+          set -euo pipefail
+          trap 'docker logs --tail 100 model || true; docker rm -f model || true' EXIT
+          if [[ "$PROVIDER" == vllm ]]; then
+            ready="http://127.0.0.1:8000/health"
+            docker run -d --name model --shm-size=2g -p 127.0.0.1:8000:8000 \
+              -e VLLM_CPU_KVCACHE_SPACE=1 -e VLLM_CPU_OMP_THREADS_BIND=auto \
+              -e HF_HUB_DISABLE_XET=1 -e VLLM_NO_USAGE_STATS=1 \
+              vllm/vllm-openai-cpu:v0.19.0-x86_64 "$VLLM_MODEL" \
+              --max-model-len 512 --dtype float32 --max-num-seqs 2 --enforce-eager
+          else
+            ready="$OLLAMA_BASE_URL/api/version"
+            docker run -d --name model -p 127.0.0.1:11434:11434 \
+              ollama/ollama:0.12.3
+          fi
+          for i in {1..160}; do
+            if curl -fs --max-time 3 "$ready"; then break; fi
+            test "$(docker inspect --format='{{.State.Running}}' model)" = true
+            sleep 3
+          done
+          curl -fsS --max-time 5 "$ready"
+          if [[ "$PROVIDER" == ollama ]]; then
+            docker exec model ollama pull "$OLLAMA_MODEL"
+          fi
+          python -m pytest -q -rs tests/integration/test_live_models.py -k "$PROVIDER"
+          moduagent check-model "$PROVIDER" --live --streaming --structured-output

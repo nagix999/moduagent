@@ -2,6 +2,72 @@
 
 이 문서는 ModuAgent를 사내 운영 환경에 배포할 때 확인할 항목을 정리합니다.
 
+## 배포 전 모델 연결 검사
+
+설치한 패키지의 `moduagent check-model`로 애플리케이션에서 사용할 모델을 확인하세요.
+vLLM은 `VLLM_BASE_URL`(끝에 `/v1` 포함), `VLLM_MODEL`과 선택적인
+`VLLM_API_KEY`를 사용합니다. Ollama는 `OLLAMA_BASE_URL`과 `OLLAMA_MODEL`을
+사용합니다. 환경 변수는 신뢰할 수 있는 배포 환경에서 설정하세요.
+
+```bash
+export VLLM_BASE_URL=http://127.0.0.1:8000/v1
+export VLLM_MODEL=HuggingFaceTB/SmolLM2-135M-Instruct
+moduagent check-model vllm --streaming
+moduagent check-model vllm --live --streaming --structured-output
+
+export OLLAMA_BASE_URL=http://127.0.0.1:11434
+export OLLAMA_MODEL=smollm2:135m
+moduagent check-model ollama --live --streaming --structured-output
+```
+
+첫 명령은 어댑터의 선언만 확인합니다. 서버 연결 여부는 판단할 수 없으며
+`skipped`에 생략된 검사가 표시됩니다. `--live`를 켜면 기본 채팅과 선택한
+지원 기능별로 합성 요청을 한 번씩 보냅니다. 호출 비용이 발생할 수 있습니다.
+`--tool-calling`은 모델이 지정한 도구 이름과 인자를 반환하는지 확인하고
+실제 업무 도구는 실행하지 않습니다. 각 기능은 별도 요청으로 검사합니다.
+
+종료 코드 0은 선택한 검사 통과, 1은 검사 실패, 2는 환경 설정 또는 명령 오류입니다.
+실제 연결을 검증하는 CI에는 `--live`를 넣으세요. JSON에는 모델 이름, 주소, 요청,
+응답 본문을 기록하지 않습니다. 모델 품질, 모델별 도구 선택 정확도와 여러 기능을
+동시에 사용했을 때의 호환성은 별도 업무 시나리오로 확인하세요.
+
+## 업그레이드와 장애 훈련
+
+저장소의 `Runtime compatibility` 워크플로는 모델 관련 PR이나 수동 실행에서
+독립된 CPU 서버를 띄웁니다. 이전에 배포된 패키지 네 버전으로 만든 승인 대기
+스냅샷과 SQLite 승인 기록을 새 패키지로 이어서 처리합니다. 같은 설정을 유지한
+표준 실행 한 가지를 검사합니다. 도구 스키마나 승인 정책이 바뀌면 기존 작업을
+이전 버전에서 마무리하거나 별도 저장 공간을 사용하세요.
+
+| 중단 지점 | 재시작 후 확인할 항목 |
+| --- | --- |
+| 승인 대기를 저장했으나 아직 승인할 수 없는 상태 | 기존 실행 ID로 상태를 조회하고 `RESUME`이면 같은 승인 ID가 활성화되는지 확인 |
+| 승인 저장소 조회 실패 | 저장소를 복구하고 승인이 소비되지 않았는지 확인한 뒤 같은 실행만 재개 |
+| 외부 쓰기 완료 후 응답 전에 작업자 종료 | `RECONCILE`이면 처리 키로 외부 시스템을 조회하고, 결과가 불분명하면 자동 재실행 중지 |
+
+Redis 통합 검사는 하나의 Redis 서버와 같은 호스트의 별도 프로세스를 사용합니다.
+승인 전 작업자 종료와 쓰기 직후 종료를 재현합니다. 복제본 승격에 따른 데이터 유실,
+네트워크 분할, 외부 시스템과의 원자적 커밋까지 검증하지는 않습니다. 승인이 있어도
+외부 작업과 체크포인트 저장 사이에는 중단될 수 있는 구간이 남습니다.
+`ProductionProfile`에서 변경을 일으키는 도구의 실행 제한은 유지됩니다.
+
+## 반복 부하 측정
+
+소스 체크아웃에서 다음 두 명령을 각각 실행하세요.
+
+```bash
+python -m benchmarks.operations --count 1000 --concurrency 8
+python -m benchmarks.operations --seconds 120 --concurrency 8 --trace
+```
+
+지연 10ms를 두는 로컬 모델로 `iter_many(store_history=False)`를 실행합니다.
+통계는 준비 실행을 제외합니다. `recent_p95_ms`는 최근 최대 1,000건에 대해
+입력 생성부터 결과 수신까지 걸린 시간의 95백분위입니다. 대화 저장량이 남거나
+동시 호출 상한을 넘으면 검사가 실패합니다. `--trace`의 메모리 차이는 준비 실행
+직후와 종료 후 두 시점의 Python 할당량 차이입니다. 계측 자체가 지연을 늘릴 수
+있습니다. 프로세스 전체 메모리, 장기 누수 여부와 실제 모델의 처리량은 배포 환경에서
+따로 측정하세요.
+
 ## Deadline과 예산
 
 한 run의 `RunLimits.timeout_seconds`는 같은 세션에서의 대기, 모델, Memory 요약, Tool, 대화·checkpoint 저장을 포함한 전체 deadline입니다.

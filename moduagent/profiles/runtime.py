@@ -612,7 +612,7 @@ def _validate_production(
         _add_violation(
             violations,
             "production_mutating_tool_not_supported",
-            "Production mutating Tools require a future enforced approval plane",
+            "Production writes are disabled even when an approval policy is set",
         )
         if tool_name not in context.approval_policy_refs:
             _add_violation(

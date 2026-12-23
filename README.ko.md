@@ -11,7 +11,7 @@ ModuAgent는 자체 모델 엔드포인트와 Python 함수를 바탕으로 AI �
 계획-실행(Plan-and-Execute), 체크포인트 복구, 스킬, 관측성 기능을 추가할 수
 있습니다.
 
-> 현재 버전: **0.16.0** · 상태: **Alpha** · Python **3.10+** · **MIT License**
+> 현재 버전: **0.17.0** · 상태: **Alpha** · Python **3.10+** · **MIT License**
 
 ModuAgent를 처음 사용한다면 아래의 짧은 다섯 단계를 따라갑니다. 이 단계는
 안정된 Quick API를 사용하며, 고급 조합에는 명시적인 구성 요소 API를 그대로
@@ -58,6 +58,9 @@ Agent ──► Execution profile ──► Model
 - `Agent.from_config(config, model=..., tools=...)`로 설정을 재사용합니다.
   [어댑터 검사 예제](examples/extension_checks.py)는 외부 연결 없이 실행됩니다.
   실제 모델 요청과 저장소 쓰기는 별도 옵션으로 켭니다.
+- 모델명과 주소를 설정한 뒤 `moduagent check-model vllm --streaming`으로
+  선언을 검사합니다. `ollama`도 지원하며 `--live`로 실제 요청을 보냅니다.
+  [운영 문서](docs/operations.md)에서 점검 범위와 제한을 확인하세요.
 - 모델 클라이언트는 vLLM, Ollama 또는 그 밖의 지원되는 엔드포인트에 연결합니다.
 - 도구는 모델이 호출할 수 있는 타입이 지정된 Python 함수입니다.
 - 실행 프로필은 작업의 진행 방식을 제어합니다.
@@ -103,10 +106,10 @@ ModuAgent에는 Python 3.10 이상이 필요합니다. 접근 가능한 모델 �
 패키지를 설치합니다.
 
 ```bash
-python -m pip install "moduagent==0.16.0"
+python -m pip install "moduagent==0.17.0"
 ```
 
-패키지 인덱스에 아직 `0.16.0`가 없고 이미 0.16 소스를 체크아웃했다면 저장소
+패키지 인덱스에 아직 `0.17.0`가 없고 이미 0.17 소스를 체크아웃했다면 저장소
 루트에서 설치합니다.
 
 ```bash

@@ -71,6 +71,7 @@ jobs:
         run: >-
           python -m pytest -q -rs tests/integration/test_live_persistence.py
           tests/integration/test_live_run_lease.py
+          tests/integration/test_live_recovery.py
 
   package:
     runs-on: ubuntu-latest
