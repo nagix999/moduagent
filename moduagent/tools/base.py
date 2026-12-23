@@ -136,9 +136,7 @@ class ToolExecutionContext(Mapping[str, Any]):
         Use a trusted tenant-specific namespace and a validated business ID.
         The host must link the call key to this operation in its own ledger.
         """
-        if not all(
-            isinstance(v, str) and v.strip() for v in (namespace, operation_id)
-        ):
+        if not all(isinstance(v, str) and v.strip() for v in (namespace, operation_id)):
             raise ValueError("namespace and operation_id must be nonempty strings")
         identity = self.trusted_identity
         tenant = identity.tenant_id if identity else None
