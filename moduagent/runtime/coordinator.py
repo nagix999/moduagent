@@ -617,9 +617,8 @@ class AgentRuntime(_RuntimeSupport):
             identity = self._agent_identity()
         identity.validate_checkpoint(snapshot)
         if (
-            (inspect_only or self.result_contract.enabled)
-            and snapshot.agent_fingerprint != identity.fingerprint
-        ):
+            inspect_only or self.result_contract.enabled
+        ) and snapshot.agent_fingerprint != identity.fingerprint:
             raise StateMigrationError("result validation requires a bound checkpoint")
         await self._within(
             deadline, lambda: validate_delegated_resume(request, snapshot)
