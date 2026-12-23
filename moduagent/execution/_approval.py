@@ -58,9 +58,7 @@ def paused(context: EngineContext) -> EngineEmission:
     )
 
 
-async def request_approval(
-    context: EngineContext, calls: tuple[ToolCall, ...]
-) -> bool:
+async def request_approval(context: EngineContext, calls: tuple[ToolCall, ...]) -> bool:
     policy = _policy(context)
     run = context.run
     if not policy or not policy.required(calls) or _PENDING in run.policy_state:
@@ -129,9 +127,7 @@ async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
     return request.calls
 
 
-async def consume_approval(
-    context: EngineContext, calls: tuple[ToolCall, ...]
-) -> None:
+async def consume_approval(context: EngineContext, calls: tuple[ToolCall, ...]) -> None:
     policy = _policy(context)
     if not policy:
         return

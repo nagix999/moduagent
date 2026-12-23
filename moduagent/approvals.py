@@ -151,9 +151,7 @@ class SQLiteApprovalStore:
             if changed != 1:
                 raise ApprovalError("approval_conflict")
 
-    async def decide(
-        self, approval_id: str, *, approved: bool, reviewer: str
-    ) -> None:
+    async def decide(self, approval_id: str, *, approved: bool, reviewer: str) -> None:
         if (
             type(approved) is not bool
             or not isinstance(reviewer, str)

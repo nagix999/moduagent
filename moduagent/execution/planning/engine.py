@@ -371,7 +371,9 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
             if reviewed:
                 self._sync_legacy(context, state)
                 context.run.add_internal_message(
-                    Message.assistant(None, reviewed, metadata={"moduagent.ephemeral": True})
+                    Message.assistant(
+                        None, reviewed, metadata={"moduagent.ephemeral": True}
+                    )
                 )
                 repair_constraint = (
                     self.recovery_controller.constraint_for_pending(state.tool_recovery)

@@ -126,11 +126,14 @@ class ExecutionPolicy:
             "max_regenerations": self.max_regenerations,
             "allow_replan": self.allow_replan,
             **(
-                {"approval": {
-                    "tools": list(self.approval.tools),
-                    "ttl_seconds": self.approval.ttl_seconds,
-                }}
-                if self.approval else {}
+                {
+                    "approval": {
+                        "tools": list(self.approval.tools),
+                        "ttl_seconds": self.approval.ttl_seconds,
+                    }
+                }
+                if self.approval
+                else {}
             ),
         }
 

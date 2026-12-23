@@ -119,7 +119,9 @@ def test_only_the_reviewed_input_is_eligible(action, monkeypatch):
             ticket.approval_id, approved=action != "rejected", reviewer="reviewer"
         )
         if action == "expired":
-            monkeypatch.setattr("moduagent.approvals.time.time", lambda: ticket.expires_at)
+            monkeypatch.setattr(
+                "moduagent.approvals.time.time", lambda: ticket.expires_at
+            )
         if action == "changed":
             original = s.reviews.get
 
@@ -182,7 +184,9 @@ def test_changed_policy_session_or_untrusted_approval_cannot_consume():
             (s.build(), "wrong", {}),
             (s.build(), "s", {"approved": True}),
         ):
-            result = await agent.resume(first.run_id, session_id=session, user_context=user)
+            result = await agent.resume(
+                first.run_id, session_id=session, user_context=user
+            )
             assert result.error_summary
             assert not s.writes
         assert (await s.reviews.get(first.approval_id)).status == "pending"

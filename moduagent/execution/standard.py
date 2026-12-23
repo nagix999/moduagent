@@ -343,7 +343,9 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                 raise asyncio.TimeoutError
             if reviewed:
                 context.run.add_message(
-                    Message.assistant(None, reviewed, metadata={"moduagent.ephemeral": True}),
+                    Message.assistant(
+                        None, reviewed, metadata={"moduagent.ephemeral": True}
+                    ),
                     persist=False,
                 )
                 decision = ExecutionDecision(DecisionKind.CALL_TOOLS, reviewed)
@@ -351,7 +353,9 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
             else:
                 if self.policy.should_stop(context.run) and last_turn is not None:
                     if staged_finalization:
-                        yield await self._finalize(context, state, services, output_schema)
+                        yield await self._finalize(
+                            context, state, services, output_schema
+                        )
                         return
                     yield await self._finish_direct(
                         context,
@@ -370,7 +374,9 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                     # completed answer or transition to FINALIZE can still resume.
                     safety = context.run.metadata.get("_moduagent_resume_safety")
                     if safety != "manual_required":
-                        context.run.metadata["_moduagent_resume_safety"] = "not_resumable"
+                        context.run.metadata["_moduagent_resume_safety"] = (
+                            "not_resumable"
+                        )
                 request = ModelRequest(
                     messages=tuple(context.run.messages),
                     tools=tools,

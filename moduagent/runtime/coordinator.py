@@ -542,7 +542,10 @@ class AgentRuntime(_RuntimeSupport):
         deadline: float,
     ) -> tuple[AgentResult, EventType]:
         if outcome.finish_reason is FinishReason.WAITING_FOR_APPROVAL:
-            if not self.result_contract.policy or not self.result_contract.policy.approval:
+            if (
+                not self.result_contract.policy
+                or not self.result_contract.policy.approval
+            ):
                 raise ExecutionInvariantError("approval policy required")
             context.run.status = RunStatus.WAITING_FOR_APPROVAL
             lifecycle.cleanup_writes_allowed = False

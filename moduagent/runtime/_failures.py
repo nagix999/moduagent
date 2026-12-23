@@ -466,7 +466,11 @@ def recovery_metadata(run: RunContext, metadata: Mapping[str, Any]) -> dict[str,
         summary["retryable"] = False
     if summary.get("resumable"):
         action = "RESUME"
-    elif attempted or summary.get("code") in {"run_in_progress", "run_lease_lost", "approval_conflict"}:
+    elif attempted or summary.get("code") in {
+        "run_in_progress",
+        "run_lease_lost",
+        "approval_conflict",
+    }:
         action = "RECONCILE"
     elif summary.get("code") == "session_in_progress" and run.request.resume_run_id:
         action = "RECONCILE"
