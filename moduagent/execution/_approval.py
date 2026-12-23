@@ -14,8 +14,14 @@ from moduagent.approvals import (
     ApprovalRequest,
     TerminalApprovalError,
 )
-from moduagent.execution.base import EngineContext, EngineEmission, EngineOutcome
+from moduagent.execution.base import (
+    EngineContext,
+    EngineEmission,
+    EngineOutcome,
+    ExecutionServices,
+)
 from moduagent.messages import FinishReason, ToolCall
+from moduagent.tools import ToolExecutionContext
 
 
 _PENDING = "_moduagent_pending_approval"
@@ -63,15 +69,39 @@ def paused(context: EngineContext) -> EngineEmission:
     )
 
 
-async def request_approval(context: EngineContext, calls: tuple[ToolCall, ...]) -> bool:
+async def request_approval(
+    context: EngineContext,
+    calls: tuple[ToolCall, ...],
+    services: ExecutionServices,
+    *,
+    turns: int,
+    last_step: bool = False,
+) -> bool:
     policy = _policy(context)
     run = context.run
-    if not policy or not policy.required(calls) or _PENDING in run.policy_state:
+    review = bool(policy and policy.required(calls))
+    prepare = getattr(services, "preflight_tools", None)
+    if not review or policy is None:
+        if prepare is not None and (
+            last_step
+            or run.metadata.get("_moduagent_model_turns", 0) + turns
+            > context.config.limits.max_model_turns
+        ):
+            await prepare(
+                context, calls, review=False, turns=turns, last_step=last_step
+            )
         return False
+    if _PENDING in run.policy_state:
+        return False
+    if prepare is None:
+        raise ApprovalError("approval_unsupported_executor")
     if run.request.delegation_context is not None:
         raise ApprovalError("approval_delegation_unsupported")
     if not calls or len({c.id for c in calls}) != len(calls):
         raise ApprovalError("approval_invalid_input")
+    calls = await prepare(
+        context, calls, review=True, turns=turns, last_step=last_step
+    )
     approval_id = uuid.uuid4().hex
     expires = time.time() + policy.ttl_seconds
     binding = _binding(context, approval_id, calls, expires)
@@ -127,6 +157,14 @@ async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
         raise ApprovalError("approval_mismatch")
     _verify(context, ticket, request.calls)
     if request.status not in ("pending", "approved", "rejected", "expired"):
+        if request.status == "consumed":
+            pending = ToolExecutionContext(
+                run_id=run.run_id,
+                _batch_index=run.policy_state.get("_moduagent_tool_batch", 0) + 1,
+            )
+            run.policy_state.setdefault("_moduagent_outcome_keys", []).extend(
+                pending.for_call(call.id).idempotency_key for call in request.calls
+            )
         raise ApprovalError("approval_conflict")
     _check_expiry(ticket)
     if request.status == "expired":

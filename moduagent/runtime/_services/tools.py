@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any
 
+from moduagent.approvals import ApprovalError
 from moduagent.errors import (
     ExecutionInvariantError,
     ModuAgentError,
@@ -109,8 +111,58 @@ class ToolService:
             terminal=True,
         )
 
+    async def preflight_tools(
+        self,
+        context: EngineContext,
+        calls: tuple[ToolCall, ...],
+        *,
+        review: bool,
+        turns: int,
+        last_step: bool,
+    ) -> tuple[ToolCall, ...]:
+        if not isinstance(self.executor, ToolExecutor):
+            if review:
+                raise ApprovalError("approval_unsupported_executor")
+            return calls
+        remaining = context.config.limits.max_model_turns - context.run.metadata.get(
+            "_moduagent_model_turns", 0
+        )
+        if (last_step or remaining < turns) and (
+            review
+            or any(
+                getattr(
+                    self.executor.registry.get(call.name), "side_effect_level", None
+                )
+                == "write"
+                for call in calls
+            )
+        ):
+            raise ApprovalError("insufficient_completion_budget")
+        if not review:
+            return calls
+        self._validate_skill_resource_batch(context, calls)
+        context.result_contract.before_batch(
+            context.run, (call.name for call in calls), reserve=False
+        )
+        try:
+            prepared = await self.executor.runtime.prepare_review(
+                calls, self._execution_context(context, calls, reserve=False)
+            )
+        except PermissionError:
+            raise ApprovalError("approval_unauthorized") from None
+        except Exception:
+            raise ApprovalError("approval_invalid_input") from None
+        policy = context.result_contract.policy
+        if policy is not None:
+            await policy.check(context.run, "before_tools", deepcopy(prepared), "act")
+        return prepared
+
     def _execution_context(
-        self, context: EngineContext, calls: tuple[ToolCall, ...]
+        self,
+        context: EngineContext,
+        calls: tuple[ToolCall, ...],
+        *,
+        reserve: bool = True,
     ) -> ToolExecutionContext:
         from moduagent.delegation import (
             DELEGATION_EVENT_CALLBACK_KEY,
@@ -193,10 +245,12 @@ class ToolService:
             else None
         )
         batch = context.run.policy_state.get("_moduagent_tool_batch", 0) + 1
-        context.run.policy_state["_moduagent_tool_batch"] = batch
+        if reserve:
+            context.run.policy_state["_moduagent_tool_batch"] = batch
         return ToolExecutionContext(
             run_id=context.run.run_id,
             _batch_index=batch,
+            _reviewed="_moduagent_pending_approval" in context.run.policy_state,
             _before_invoke=self.lease.refresh if self.lease is not None else None,
             session_id=context.run.request.session_id,
             user_context=dict(context.run.request.user_context),
@@ -237,6 +291,15 @@ class ToolService:
         if policy is not None:
             await policy.check(context.run, "before_tools", calls, "act")
         tool_context = self._execution_context(context, calls)
+        if tool_context._reviewed:
+            try:
+                await self.executor.runtime.prepare_review(
+                    deepcopy(calls), tool_context
+                )
+            except PermissionError:
+                raise ApprovalError("approval_unauthorized") from None
+            except Exception:
+                raise ApprovalError("approval_mismatch") from None
         capabilities = context.model_capabilities
         parallel = bool(
             context.config.limits.parallel_tool_calls
@@ -264,6 +327,17 @@ class ToolService:
                 break
         if policy and policy.approval:
             await consume_approval(context, calls)
+        keys = [
+            tool_context.for_call(call.id).idempotency_key
+            for call in calls
+            if registry is None
+            or getattr(registry.get(call.name), "side_effect_level", None)
+            not in ("none", "read")
+        ]
+        if keys:
+            context.run.policy_state.setdefault("_moduagent_outcome_keys", []).extend(
+                keys
+            )
         await self.persistence.before_tools(context)
         for call in calls:
             await self.events.defer_event(

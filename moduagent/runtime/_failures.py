@@ -480,6 +480,9 @@ def recovery_metadata(run: RunContext, metadata: Mapping[str, Any]) -> dict[str,
         action = "RETRY"
     else:
         action = "STOP"
+    keys = run.policy_state.get("_moduagent_outcome_keys")
+    if action == "RECONCILE" and keys:
+        metadata = {**metadata, "reconciliation_keys": tuple(keys)}
     return {**metadata, "error_summary": summary, "recovery_action": action}
 
 

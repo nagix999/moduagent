@@ -273,11 +273,13 @@ class ResultContract:
         run.policy_state["_moduagent_regenerations"] = used + 1
         return True
 
-    def before_batch(self, run: RunContext, names: Iterable[str]) -> None:
+    def before_batch(
+        self, run: RunContext, names: Iterable[str], *, reserve: bool = True
+    ) -> None:
         if not self.requirements:
             return
         requested = tuple(names)
-        status = run.policy_state.setdefault(_TOOL_STATUS, {})
+        status = run.policy_state.get(_TOOL_STATUS, {})
         pending = []
         for rule in self.requirements:
             count = requested.count(rule.name)
@@ -285,7 +287,9 @@ class ResultContract:
                 raise ToolRequirementError("duplicate required tool")
             if count:
                 pending.append(rule.name)
-        status.update(dict.fromkeys(pending, False))
+        if reserve:
+            status.update(dict.fromkeys(pending, False))
+            run.policy_state[_TOOL_STATUS] = status
 
     def after_batch(self, run: RunContext, outcome: ToolBatchOutcome) -> None:
         if self.validators:

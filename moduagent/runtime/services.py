@@ -262,6 +262,11 @@ class RuntimeServices:
             delta_data=delta_data,
         )
 
+    async def preflight_tools(
+        self, context: EngineContext, calls: tuple[ToolCall, ...], **options: Any
+    ) -> tuple[ToolCall, ...]:
+        return await self.tools.preflight_tools(context, calls, **options)
+
     async def execute_tool_batch(
         self,
         context: EngineContext,

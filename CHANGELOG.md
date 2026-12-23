@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.12.0
+
+- Review normalized JSON arguments, including defaults. Check authorization,
+  requirements and completion budgets before requesting approval. Verify the
+  reviewed batch again on resume and guard the final invocation.
+- Expose candidate idempotency keys and a read-only application lookup helper
+  for uncertain operations. No automatic retries or new business data store.
+
 ## 0.11.1
 
 - Publish decoded values consistently in streams and history, including inherited

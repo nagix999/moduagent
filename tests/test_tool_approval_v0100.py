@@ -102,6 +102,7 @@ def test_pending_resume_approval_and_no_replay(mode, stream):
         await s.checkpoints.save_snapshot(snapshot)
         duplicate = await s.build().resume(first.run_id, session_id="s")
         assert duplicate.recovery_action == "RECONCILE"
+        assert len(duplicate.reconciliation_keys) == 1
         assert duplicate.error_summary["code"] == "approval_conflict"
         assert s.writes == ["private-argument"]
         s.reviews.close()
