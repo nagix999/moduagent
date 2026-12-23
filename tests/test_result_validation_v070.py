@@ -178,6 +178,7 @@ def test_resume_requires_the_same_contract_and_reuses_the_accepted_answer(mode):
                 instructions="Answer.",
                 model=model,
                 validators=[ResultValidator("answer", version, check)],
+                limits=RunLimits(max_model_turns=2 if mode == "always" else 1),
                 finalization_mode=mode,
                 checkpoint_store=store,
                 conversation_store=history,

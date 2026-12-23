@@ -224,3 +224,29 @@ def test_exhausted_tool_budget_does_not_offer_resume():
         assert failed.recovery_action == "RECONCILE"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_transport_error_on_last_provider_turn_cannot_resume(staged):
+    async def scenario():
+        replies = ["draft", ConnectionError()] if staged else [ConnectionError()]
+        model = Model(*replies)
+        store = InMemoryCheckpointStore()
+        agent = Agent.create(
+            instructions="Answer.",
+            model=model,
+            limits=RunLimits(max_model_turns=len(replies)),
+            finalization_mode="always" if staged else "structured_only",
+            checkpoint_store=store,
+        )
+        failed = await agent.run("Q", session_id="s")
+        assert failed.error_summary["code"] == "model_connection_error"
+        assert not failed.error_summary["resumable"]
+        assert failed.recovery_action == "RETRY"
+        snapshot = await store.load_snapshot(failed.run_id)
+        assert snapshot.common_state.resume_safety == "not_resumable"
+        refused = await agent.resume(failed.run_id, session_id="s")
+        assert not refused.error_summary["resumable"]
+        assert model.calls == len(replies)
+
+    asyncio.run(scenario())
