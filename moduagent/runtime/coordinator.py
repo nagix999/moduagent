@@ -370,6 +370,8 @@ class AgentRuntime(_RuntimeSupport):
             if isinstance(exc, TerminalApprovalError):
                 context.policy_state.pop("_moduagent_pending_approval", None)
                 context.metadata["_moduagent_resume_safety"] = "not_resumable"
+            elif isinstance(exc, ApprovalError) and not context.request.resume_run_id:
+                context.metadata["_moduagent_resume_safety"] = "not_resumable"
             elif isinstance(exc, ApprovalError):
                 # Do not let an invalid or losing claimant replace the pending
                 # snapshot or save provisional conversation history.

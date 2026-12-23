@@ -14,6 +14,7 @@ from moduagent.composition import (
     StandardExecutionProfile,
     ToolSpec,
 )
+from moduagent.reconciliation import OutcomeCheck, ToolOutcome, check_tool_outcomes
 from moduagent.config import AgentConfig, RetryConfig, RunLimits
 from moduagent.definitions import (
     AgentDefinition,
@@ -323,7 +324,7 @@ from moduagent.tools import (
     tool,
 )
 
-__version__ = "0.11.1"
+__version__ = "0.12.0"
 
 __all__ = [
     "__version__",
@@ -331,6 +332,9 @@ __all__ = [
     "ApprovalError",
     "ApprovalPolicy",
     "ApprovalRequest",
+    "OutcomeCheck",
+    "ToolOutcome",
+    "check_tool_outcomes",
     "ApprovalStore",
     "InMemoryApprovalStore",
     "SQLiteApprovalStore",

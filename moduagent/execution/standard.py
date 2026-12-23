@@ -538,7 +538,13 @@ class StandardExecutionEngine(CodecBackedEngine[StandardEngineState]):
                 )
                 return
 
-            if await request_approval(context, calls):
+            if await request_approval(
+                context,
+                calls,
+                services,
+                turns=2 if staged_finalization else 1,
+                last_step=state.model_turn >= budget.max_steps,
+            ):
                 yield paused(context)
                 return
             state.tool_call_count += counted_calls

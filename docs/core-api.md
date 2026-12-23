@@ -1,11 +1,11 @@
 # ModuAgent Core API
 
-이 문서는 0.11에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
+이 문서는 0.12에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
 
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.11.1
+python -m pip install moduagent==0.12.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -541,3 +541,33 @@ Pydantic 출력은 검증된 객체를 JSON으로 변환합니다. 사용자 정
 별도 변환기가 없는 불투명 객체는 결과 객체로만 반환되며 공개 텍스트는 비어 있습니다.
 `run_many`는 항목별로 `user_context`를 깊은 복사하므로 복사 가능한 값만 전달하세요.
 검증된 승인 거절과 만료는 대화에 입력을 남기지 않고 실행을 종료합니다.
+
+### 승인 전 검사와 외부 처리 결과 확인
+
+기본 실행기는 승인 요청 전에 입력값의 형을 변환하고 기본값을 확정합니다.
+JSON으로 저장하고 다시 검증할 때 값이 달라지는 입력은 승인을 요청하지 않습니다.
+도구 입력 검증기와 권한 검사, `before_tools`는 여러 번 실행될 수 있으므로 부수 효과 없이 작성하세요.
+승인 후에도 실행 시점의 인수와 권한을 검사합니다. 도구 묶음 전체에 대한 외부 트랜잭션은 제공하지 않습니다.
+
+승인 대상 또는 `side_effect_level="write"` 도구를 호출할 때 남은 모델 호출 예산이
+최소 후속 처리에 부족하면 중단합니다. Standard는 후속 응답 한 번, 별도 최종화가 필요하면
+두 번, Plan은 단계 결과와 최종화에 최소 두 번을 요구합니다. 이후 모델 실패나 추가 호출까지
+예측할 수는 없습니다.
+
+쓰기 도구는 `context.idempotency_key`를 외부 API나 업무 기록에 연결하세요.
+실행 결과가 불확실할 때 아래처럼 애플리케이션의 비동기 조회 함수로 처리 여부를 확인합니다.
+
+```python
+from moduagent import ToolOutcome, check_tool_outcomes
+
+async def lookup(key):
+    record = await orders.lookup_by_idempotency_key(key)
+    return ToolOutcome.APPLIED if record else ToolOutcome.UNKNOWN
+
+if result.reconciliation_keys:
+    checks = await check_tool_outcomes(result, lookup)
+```
+
+각 키는 실행 후보를 뜻합니다. 기록이 지연될 수 있으므로 조회 실패를 미처리로 간주하지 마세요.
+외부 시스템이 미처리를 확정했을 때만 `ToolOutcome.NOT_APPLIED`를 반환하세요.
+조회는 실행을 재개하거나 도구를 다시 호출하지 않습니다.

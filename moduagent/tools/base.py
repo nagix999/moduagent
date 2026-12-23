@@ -113,6 +113,7 @@ class ToolExecutionContext(Mapping[str, Any]):
     tool_call_id: str | None = None
     attempt: int = 1
     trusted_identity: ToolExecutionIdentity | None = None
+    _reviewed: bool = field(default=False, repr=False, compare=False)
     _batch_index: int | None = field(default=None, repr=False)
     _before_invoke: Callable[[], Awaitable[None]] | None = field(
         default=None, repr=False, compare=False

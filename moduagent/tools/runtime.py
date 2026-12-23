@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -45,6 +46,12 @@ from moduagent.tools.failure import (
     tool_error_from_classification,
 )
 from moduagent.tools.registry import ToolRegistry
+
+
+def _review_json(arguments: Mapping[str, Any]) -> str:
+    return json.dumps(
+        dict(arguments), sort_keys=True, allow_nan=False, separators=(",", ":")
+    )
 
 
 def _scoped_tool_context(
@@ -270,6 +277,36 @@ class ToolRuntime:
         self.default_timeout_seconds = default_timeout_seconds
         self.max_result_bytes = max_result_bytes
 
+    async def prepare_review(
+        self, calls: tuple[ToolCall, ...], context: ToolExecutionContext
+    ) -> tuple[ToolCall, ...]:
+        """Reject inputs that cannot be submitted and replayed without drift."""
+        prepared = []
+        for call in calls:
+            tool = self.registry.get(call.name)
+            if tool is None:
+                raise ValueError("unknown tool")
+            args = self._validate_arguments(tool, call.arguments)
+            encoded = _review_json(args)
+            effective = json.loads(encoded)
+            if context._reviewed:
+                if _review_json(call.arguments) != encoded:
+                    raise ValueError("changed effective arguments")
+            else:
+                restored = self._validate_arguments(tool, json.loads(encoded))
+                if _review_json(restored) != encoded:
+                    raise ValueError("unstable effective arguments")
+            scoped = _scoped_tool_context(context, call=call, tool=tool)
+            decision = await _await_if_needed(
+                self.authorizer.authorize(tool, args, scoped)
+            )
+            if isinstance(decision, AuthorizationDecision):
+                decision = decision.allowed
+            if decision is not True or _review_json(args) != encoded:
+                raise PermissionError("approval preflight denied")
+            prepared.append(replace(call, arguments=effective))
+        return tuple(prepared)
+
     async def execute(
         self,
         call: ToolCall,
@@ -444,6 +481,7 @@ class ToolRuntime:
         repair_constraint: ToolRepairConstraint | None,
     ) -> _CallExecution:
         started = time.monotonic()
+        reviewed = _review_json(call.arguments) if context._reviewed else None
         requested_fingerprint = self._arguments_fingerprint(call.arguments)
         tool = self.registry.get(call.name)
         if tool is None:
@@ -688,6 +726,8 @@ class ToolRuntime:
             # Ownership failures must never enter the Tool retry loop.
             if context._before_invoke is not None:
                 await context._before_invoke()
+            if context._reviewed and _review_json(arguments) != reviewed:
+                raise ValueError("reviewed arguments changed")
             try:
                 invocation = self._invoke_tool(tool, arguments, attempt_context)
                 value = (

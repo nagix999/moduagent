@@ -402,6 +402,18 @@ class AgentResult:
         return _safe_tool_trace(self.metadata.get("tool_trace"))
 
     @property
+    def reconciliation_keys(self) -> tuple[str, ...]:
+        """Opaque candidate operation IDs, never tool arguments or messages."""
+        keys = self.metadata.get("reconciliation_keys")
+        if self.recovery_action != "RECONCILE" or not isinstance(keys, (list, tuple)):
+            return ()
+        return tuple(
+            key
+            for key in keys
+            if isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key)
+        )
+
+    @property
     def run_usage(self) -> Mapping[str, int | float]:
         """Return immutable Coordinator counters and wall-clock duration."""
 

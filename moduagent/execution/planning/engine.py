@@ -710,7 +710,7 @@ class PlanExecutionEngine(CodecBackedEngine[PlanEngineState]):
             )
             return
 
-        if await request_approval(context, calls):
+        if await request_approval(context, calls, services, turns=2):
             yield paused(context)
             return
         context.run.tool_call_count += counted_calls
