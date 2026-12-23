@@ -53,5 +53,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "resume"))
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--expected")
     args = parser.parse_args()
+    if args.expected is not None and m.__version__ != args.expected:
+        raise RuntimeError("Unexpected source version")
     asyncio.run(exercise(args.directory, prepare=args.action == "prepare"))
