@@ -10,7 +10,7 @@ Start with a normal model or Tool-calling loop. Add bounded Context Memory,
 validated Pydantic output, strict Plan-and-Execute, checkpoint recovery,
 Skills, and observability only when your application needs them.
 
-> Current version: **0.15.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
+> Current version: **0.16.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
 
 New to ModuAgent? Follow the five short steps below. They use the stable Quick
 API; the explicit component API remains available for advanced composition.
@@ -52,6 +52,9 @@ Agent ──► Execution profile ──► Model
   Use `python -m examples.batch_and_stream` for an offline demo.
 - `AgentConfig` exposes instructions, retry behavior, and run limits when you
   need explicit composition.
+- Use `Agent.from_config(config, model=..., tools=...)` to reuse settings.
+  [Check custom adapters](examples/extension_checks.py) with `moduagent.testing`.
+  Model requests and store writes require explicit opt-in.
 - A model client connects to vLLM, Ollama, or another supported endpoint.
 - Tools are typed Python functions the model may call.
 - An execution profile controls how work proceeds.
@@ -99,10 +102,10 @@ server; ModuAgent does not host a model itself.
 Install the package:
 
 ```bash
-python -m pip install "moduagent==0.15.0"
+python -m pip install "moduagent==0.16.0"
 ```
 
-If your package index does not contain `0.15.0` yet and you already have a 0.15
+If your package index does not contain `0.16.0` yet and you already have a 0.16
 source checkout, install it from the repository root:
 
 ```bash

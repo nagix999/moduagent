@@ -61,6 +61,23 @@ class Agent:
     """Small public facade that delegates execution to :class:`AgentRuntime`."""
 
     @classmethod
+    def from_config(
+        cls, config: AgentConfig, *, model: ModelClient, **components: Any
+    ) -> Agent:
+        """Reuse all AgentConfig values with the component options of create().
+
+        Config limits take precedence over profile defaults, just as when
+        passing limits explicitly to create(). Duplicate settings are errors.
+        """
+        if not isinstance(config, AgentConfig):
+            raise TypeError("config must be an AgentConfig")
+        settings = {f.name: getattr(config, f.name) for f in fields(AgentConfig)}
+        duplicates = settings.keys() & components.keys()
+        if duplicates:
+            raise TypeError("already set by config: " + ", ".join(sorted(duplicates)))
+        return cls.create(model=model, **settings, **components)
+
+    @classmethod
     def create(
         cls,
         *,
