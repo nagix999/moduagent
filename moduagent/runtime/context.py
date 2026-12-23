@@ -356,7 +356,33 @@ class RunContext:
         default=None, init=False, repr=False, compare=False
     )
 
+    def _restore_tool_counts(self) -> None:
+        # Before 0.15, checkpoints could carry a pending request or charged
+        # calls but no attempt totals. Keep this gap across further pauses.
+        state = self.policy_state
+        counters = state.get("_moduagent_tool_counts", {})
+        history = self.tool_call_count or any(
+            key in state
+            for key in (
+                "_moduagent_tool_batch",
+                "_moduagent_pending_approval",
+                "_moduagent_tool_intent",
+                "_moduagent_outcome_keys",
+            )
+        )
+        if (
+            not isinstance(counters, dict)
+            or (history and not counters.get("tool_requests"))
+            or any(
+                type(counters.get(key, 0)) is not int or counters.get(key, 0) < 0
+                for key in _TOOL_COUNTERS
+            )
+        ):
+            state["_moduagent_tool_counts_incomplete"] = True
+
     def tool_counts(self) -> dict[str, int]:
+        if self.policy_state.get("_moduagent_tool_counts_incomplete"):
+            return {}
         state = self.policy_state.get("_moduagent_tool_counts", {})
         return {
             key: state.get(key, 0)
@@ -365,6 +391,8 @@ class RunContext:
         }
 
     def count_tools(self, name: str, count: int = 1) -> None:
+        if self.policy_state.get("_moduagent_tool_counts_incomplete"):
+            return
         counters = self.policy_state.setdefault("_moduagent_tool_counts", {})
         counters[name] = counters.get(name, 0) + count
 

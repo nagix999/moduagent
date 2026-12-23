@@ -51,9 +51,62 @@ async def interrupted_plan(directory: Path, prepare: bool) -> None:
     assert await store.load_snapshot(snapshot.run_id) == snapshot
 
 
+async def carried_counts(directory: Path, prepare: bool) -> None:
+    """Count across a read and a separate reviewed write, without replay."""
+    path = directory / "counts.json"
+    origin = directory / "source.txt"
+    store = m.InMemoryCheckpointStore()
+    model = (
+        ScriptedModel(m.ToolCall("a", "lookup"), m.ToolCall("b", "save"))
+        if prepare
+        else ScriptedModel("done")
+    )
+    lookup = ScriptedTool("lookup", "ok", side_effect_level="read")
+    save = ScriptedTool("save", "ok", side_effect_level="write")
+    with closing(m.SQLiteApprovalStore(directory / "counts.db")) as reviews:
+        agent = m.Agent.create(
+            instructions="Check and save.",
+            model=model,
+            tools=[lookup, save],
+            checkpoint_store=store,
+            execution_policy=m.ExecutionPolicy(
+                "review",
+                "1",
+                approval=m.ApprovalPolicy(reviews, tools=("save",), ttl_seconds=600),
+            ),
+        )
+        if prepare:
+            paused = await agent.run("save", session_id="demo")
+            assert paused.approval_id and lookup.calls == 1 and save.calls == 0
+            snapshot = await store.load_snapshot(paused.run_id)
+            path.write_text(snapshot.to_json(), encoding="utf-8")
+            origin.write_text(m.__version__, encoding="utf-8")
+            return
+
+        from moduagent.testing import RunReport, verify_scenario
+
+        snapshot = m.RunSnapshot.from_json(path.read_bytes())
+        await store.save_snapshot(snapshot)
+        status = await agent.get_run_status(snapshot.run_id, session_id="demo")
+        await reviews.decide(status.approval_id, approved=True, reviewer="test")
+        result = await agent.resume(snapshot.run_id, session_id="demo")
+        assert result.unwrap() == "done" and lookup.calls == 0 and save.calls == 1
+        assert result.run_usage["tool_calls"] == 2
+        report = RunReport.from_result(result)
+        complete = origin.read_text(encoding="utf-8") not in {"0.14.0", "0.14.1"}
+        assert report.tool_order == ("lookup", "save")
+        assert report.tool_invocations == (2 if complete else None)
+        assert report.tool_requests == (2 if complete else None)
+        assert verify_scenario(report, tool_order=report.tool_order).ok == complete
+        for count in range(3):
+            check = verify_scenario(report, tool_invocations=count)
+            assert check.ok == (complete and count == 2)
+
+
 async def exercise(directory: Path, *, prepare: bool) -> None:
     print("Preparing" if prepare else "Resuming", m.__version__)
     await interrupted_plan(directory, prepare)
+    await carried_counts(directory, prepare)
     snapshot_path = directory / "paused.json"
     model = ScriptedModel(m.ToolCall("1", "save") if prepare else "done")
     save = ScriptedTool("save", "recorded", side_effect_level="write")

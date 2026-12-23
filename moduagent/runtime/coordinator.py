@@ -142,6 +142,7 @@ class AgentRuntime(_RuntimeSupport):
                     run_store=run_store,
                 )
                 context = checkpoint.to_context()
+                context._restore_tool_counts()
                 if not request.store_history:
                     context.policy_state["_moduagent_no_history"] = True
                 context.request = replace(

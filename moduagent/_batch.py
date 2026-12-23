@@ -83,7 +83,7 @@ async def run_batch(
 
 @dataclass(frozen=True, slots=True)
 class BatchUsage:
-    """Add one final result per logical run. Resumed counters are cumulative."""
+    """Add one final result per run. Missing tool totals propagate as None."""
 
     runs: int = 0
     completed: int = 0
@@ -93,11 +93,11 @@ class BatchUsage:
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
-    tool_requests: int = 0
-    tool_invocations: int = 0
-    tool_successes: int = 0
-    tool_failures: int = 0
-    tool_rejected: int = 0
+    tool_requests: int | None = 0
+    tool_invocations: int | None = 0
+    tool_successes: int | None = 0
+    tool_failures: int | None = 0
+    tool_rejected: int | None = 0
 
     @property
     def failed(self) -> int:
@@ -105,6 +105,13 @@ class BatchUsage:
 
     def add(self, result: AgentResult) -> BatchUsage:
         counters = result.run_usage
+
+        def total(previous: int | None, name: str) -> int | None:
+            value = counters.get(name)
+            if previous is None or value is None:
+                return None
+            return previous + int(value)
+
         return BatchUsage(
             self.runs + 1,
             self.completed + (result.finish_reason is FinishReason.COMPLETED),
@@ -114,11 +121,11 @@ class BatchUsage:
             self.input_tokens + result.usage.input_tokens,
             self.output_tokens + result.usage.output_tokens,
             self.total_tokens + result.usage.total_tokens,
-            self.tool_requests + int(counters.get("tool_requests", 0)),
-            self.tool_invocations + int(counters.get("tool_invocations", 0)),
-            self.tool_successes + int(counters.get("tool_successes", 0)),
-            self.tool_failures + int(counters.get("tool_failures", 0)),
-            self.tool_rejected + int(counters.get("tool_rejected", 0)),
+            total(self.tool_requests, "tool_requests"),
+            total(self.tool_invocations, "tool_invocations"),
+            total(self.tool_successes, "tool_successes"),
+            total(self.tool_failures, "tool_failures"),
+            total(self.tool_rejected, "tool_rejected"),
         )
 
     @classmethod
@@ -152,6 +159,9 @@ async def iter_batch(
     context = None if user_context is None else deepcopy(dict(user_context))
     source = aiter(texts) if isinstance(texts, AsyncIterable) else _source(texts)
     active: dict[asyncio.Future, int] = {}
+    # One callback per occupied slot, including the outstanding input read.
+    # Retain completion order even when the consumer stops pulling for a while.
+    completed: asyncio.Queue[asyncio.Future] = asyncio.Queue(max_concurrency)
     reading = None
     index = 0
     exhausted = False
@@ -159,31 +169,29 @@ async def iter_batch(
         while active or not exhausted:
             if not exhausted and reading is None and len(active) < max_concurrency:
                 reading = asyncio.ensure_future(anext(source))
-            pending = set(active)
-            if reading is not None:
-                pending.add(reading)
-            done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                if task is reading:
-                    reading = None
-                    try:
-                        text = task.result()
-                    except StopAsyncIteration:
-                        exhausted = True
-                        continue
-                    if not isinstance(text, str):
-                        raise TypeError("every input must be a string")
-                    worker = asyncio.ensure_future(
-                        run(
-                            text,
-                            user_context=deepcopy(context),
-                            store_history=store_history,
-                        )
-                    )
-                    active[worker] = index
-                    index += 1
-                else:
-                    yield active.pop(task), task.result()
+                reading.add_done_callback(completed.put_nowait)
+            task = await completed.get()
+            if task is not reading:
+                yield active.pop(task), task.result()
+                continue
+            reading = None
+            try:
+                text = task.result()
+            except StopAsyncIteration:
+                exhausted = True
+                continue
+            if not isinstance(text, str):
+                raise TypeError("every input must be a string")
+            worker = asyncio.ensure_future(
+                run(
+                    text,
+                    user_context=deepcopy(context),
+                    store_history=store_history,
+                )
+            )
+            active[worker] = index
+            worker.add_done_callback(completed.put_nowait)
+            index += 1
     finally:
         pending = set(active)
         if reading is not None:

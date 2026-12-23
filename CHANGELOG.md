@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.20.2
+
+- Preserve unknown tool totals across approvals and subsequent pauses. Omit unavailable detail counters from run usage and propagate them as null in reports and None in batch totals. Charged tool calls are unchanged.
+- Deliver buffered `iter_many` results in completion order, including when the consumer pauses. Keep input reads and runs bounded.
+- Verify read-before-approval accounting across ten earlier releases. Missing evidence cannot satisfy an exact count or order check.
+
 ## 0.20.1
 
 - Block ambiguous interrupted Plan writes when legacy checkpoints lack tool outcomes. Preserve the original snapshot and its lookup keys.
