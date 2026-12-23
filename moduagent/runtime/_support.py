@@ -818,6 +818,9 @@ class _RuntimeSupport(ABC):
         deadline: float,
         lease: RedisRunLease | None = None,
     ) -> None:
+        if not context.request.store_history:
+            context.new_messages.clear()
+            return
         if not context.new_messages:
             return
         append_once = getattr(self.conversation_store, "append_once", None)

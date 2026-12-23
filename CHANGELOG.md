@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.13.0
+
+- Bind an application-managed context reference to each reviewed batch.
+  Resolve it privately before executing approved tools in Standard and Plan.
+- Add a conversation history opt-out that survives approval and resume.
+- Add indexed, bounded Agent.iter_many() for sync and async sources. Aggregate
+  completion status, call counts and reported tokens with BatchUsage.
+
 ## 0.12.0
 
 - Review normalized JSON arguments, including defaults. Check authorization,

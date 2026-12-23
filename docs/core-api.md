@@ -1,11 +1,11 @@
 # ModuAgent Core API
 
-이 문서는 0.12에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
+이 문서는 0.13에서 Agent를 만들고 실행하는 데 필요한 최소 API를 설명합니다. `Agent.create()`는 기존 구성 요소를 대신하는 별도 런타임이 아니라 일반적인 조립 코드를 줄이는 얇은 facade입니다. custom Engine, 저수준 Tool 복구, 저장 schema는 [Advanced API](advanced-api.md), 배포 설정은 [Operations](operations.md)를 참고하세요.
 
 ## 설치
 
 ```bash
-python -m pip install moduagent==0.12.0
+python -m pip install moduagent==0.13.0
 ```
 
 Python 3.10 이상이 필요합니다. Redis adapter를 사용하면 `redis` 패키지도 설치합니다.
@@ -571,3 +571,59 @@ if result.reconciliation_keys:
 각 키는 실행 후보를 뜻합니다. 기록이 지연될 수 있으므로 조회 실패를 미처리로 간주하지 마세요.
 외부 시스템이 미처리를 확정했을 때만 `ToolOutcome.NOT_APPLIED`를 반환하세요.
 조회는 실행을 재개하거나 도구를 다시 호출하지 않습니다.
+
+## 승인 후 필요한 문맥 복원
+
+`ExecutionPolicy`에서 `approval`과 함께 `resume_context`를 지정하세요.
+애플리케이션이 승인 대기 전에 필요한 정보만 보관하고, 재개할 때 해당 실행과 세션에
+허용된 값만 모델에 전달합니다. 콜백은 동기 함수나 비동기 함수로 작성할 수 있습니다.
+
+```python
+from moduagent import ApprovalPolicy, ExecutionPolicy, ResumeContextPolicy
+
+async def capture(info):
+    return await records.save_context(
+        info.run_id, info.session_id, info.previous_ref, info.tool_messages
+    )
+
+async def restore(ref, info):
+    return await records.read_summary(ref, info.run_id, info.session_id)
+
+policy = ExecutionPolicy(
+    "orders", "2",
+    approval=ApprovalPolicy(reviews, tools=("save",)),
+    resume_context=ResumeContextPolicy("orders", "1", capture, restore),
+)
+```
+
+`records`는 애플리케이션의 저장소입니다. `capture`는 영문자와 숫자, 밑줄, 마침표,
+하이픈으로 구성된 1~128자의 불투명한 참조 ID를 반환합니다. 체크포인트에는 이 ID가
+남습니다. 참조에 원문이나 접근 권한을 담지 마세요. 여러 번 대기하면 이전 참조도
+전달됩니다. `restore`는 비어 있지 않은 문자열을 반환해야 합니다. 해당 문자열은 모델
+입력에 들어가므로 민감한 데이터는 걸러 주세요. 복원 실패 시 승인 사용과 도구 실행을
+중단합니다. 콜백의 보관 주기와 접근 통제는 애플리케이션이 관리합니다.
+
+## 대량 입력과 대화 기록
+
+기존 호출은 대화를 저장합니다. `store_history=False`로 실행하면 기존 대화를 읽거나
+추가하지 않습니다. 이 설정은 승인 후 재개에도 유지됩니다. 실행 체크포인트, 승인 저장소,
+모델 공급자와 별도 진단 기록은 각각의 보관 정책을 따릅니다.
+
+```python
+from contextlib import aclosing
+from moduagent import BatchUsage
+
+usage = BatchUsage()
+async with aclosing(agent.iter_many(source, max_concurrency=4)) as results:
+    async for index, result in results:
+        usage = usage.add(result)
+        await save_result(index, result)
+print(usage.model_turns, usage.total_tokens, usage.failed)
+```
+
+`iter_many`는 동기 및 비동기 입력에서 완료된 순서로 인덱스와 결과를 돌려주며,
+기본적으로 대화를 저장하지 않습니다. 중간에 반복을 끝내면 `aclosing`으로 남은 작업을
+정리하세요. 이미 발생한 외부 변경은 취소할 수 없습니다. 전체 입력을 먼저 검증하고
+원래 순서대로 결과가 필요하면 `run_many`와 `BatchUsage.from_results(results)`를
+사용하세요. 재개 결과는 누적 수치이므로 실행 ID별 마지막 결과 한 건만 합산하세요.
+토큰은 공급자가 보고한 값이며, 누락되면 0으로 집계될 수 있습니다.

@@ -1,3 +1,4 @@
+from moduagent._batch import BatchUsage
 from moduagent.agent import Agent
 from moduagent.approvals import (
     ApprovalError,
@@ -14,6 +15,7 @@ from moduagent.composition import (
     StandardExecutionProfile,
     ToolSpec,
 )
+from moduagent.resume_context import ResumeContext, ResumeContextPolicy
 from moduagent.reconciliation import OutcomeCheck, ToolOutcome, check_tool_outcomes
 from moduagent.config import AgentConfig, RetryConfig, RunLimits
 from moduagent.definitions import (
@@ -324,7 +326,7 @@ from moduagent.tools import (
     tool,
 )
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"
 
 __all__ = [
     "__version__",
@@ -332,6 +334,9 @@ __all__ = [
     "ApprovalError",
     "ApprovalPolicy",
     "ApprovalRequest",
+    "ResumeContext",
+    "ResumeContextPolicy",
+    "BatchUsage",
     "OutcomeCheck",
     "ToolOutcome",
     "check_tool_outcomes",

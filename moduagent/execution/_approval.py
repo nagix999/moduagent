@@ -20,11 +20,52 @@ from moduagent.execution.base import (
     EngineOutcome,
     ExecutionServices,
 )
-from moduagent.messages import FinishReason, ToolCall
+from moduagent.messages import FinishReason, MessageRole, ToolCall
+from moduagent.resume_context import ResumeContext
 from moduagent.tools import ToolExecutionContext
 
 
 _PENDING = "_moduagent_pending_approval"
+_REFERENCE = "_moduagent_resume_context"
+
+
+async def _capture_context(context: EngineContext) -> None:
+    policy = context.result_contract.policy
+    if policy is None or policy.resume_context is None:
+        return
+    run = context.run
+    info = ResumeContext(
+        run.run_id,
+        run.request.session_id,
+        run.policy_state.get(_REFERENCE),
+        tuple(
+            message
+            for message in (
+                *run.messages[run.current_run_start :],
+                *run.internal_messages,
+            )
+            if message.role is MessageRole.TOOL
+        ),
+    )
+    try:
+        run.policy_state[_REFERENCE] = await policy.resume_context.reference(info)
+    except Exception:
+        raise ApprovalError("approval_context_capture_failed") from None
+
+
+async def _restore_context(context: EngineContext) -> None:
+    run = context.run
+    policy = context.result_contract.policy
+    if policy is None or policy.resume_context is None:
+        if _REFERENCE in run.policy_state:
+            raise ApprovalError("approval_context_unavailable")
+        return
+    ref = run.policy_state.get(_REFERENCE)
+    info = ResumeContext(run.run_id, run.request.session_id, ref)
+    try:
+        run.restored_context = await policy.resume_context.resolve(ref, info)
+    except Exception:
+        raise ApprovalError("approval_context_unavailable") from None
 
 
 def _policy(context: EngineContext) -> ApprovalPolicy | None:
@@ -39,6 +80,7 @@ def _binding(
     expires_at: float,
 ) -> str:
     run = context.run
+    ref = run.policy_state.get(_REFERENCE)
     try:
         data = json.dumps(
             [
@@ -49,6 +91,7 @@ def _binding(
                 run.step,
                 expires_at,
                 [call.to_dict() for call in calls],
+                *([ref] if ref is not None else []),
             ],
             sort_keys=True,
             separators=(",", ":"),
@@ -100,6 +143,7 @@ async def request_approval(
     if not calls or len({c.id for c in calls}) != len(calls):
         raise ApprovalError("approval_invalid_input")
     calls = await prepare(context, calls, review=True, turns=turns, last_step=last_step)
+    await _capture_context(context)
     approval_id = uuid.uuid4().hex
     expires = time.time() + policy.ttl_seconds
     binding = _binding(context, approval_id, calls, expires)
@@ -136,6 +180,8 @@ async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
     run = context.run
     ticket = run.policy_state.get(_PENDING)
     if ticket is None:
+        if run.request.resume_run_id and _REFERENCE in run.policy_state:
+            await _restore_context(context)
         return None
     policy = _policy(context)
     if policy is None:
@@ -171,6 +217,7 @@ async def reviewed_calls(context: EngineContext) -> tuple[ToolCall, ...] | None:
         return ()
     if request.status == "rejected":
         raise TerminalApprovalError("approval_rejected")
+    await _restore_context(context)
     return request.calls
 
 

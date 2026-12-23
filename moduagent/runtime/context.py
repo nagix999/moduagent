@@ -91,8 +91,11 @@ class RunRequest:
     # Private local-delegation hook. Public Agent.run() never accepts this;
     # the DelegationCoordinator owns the deterministic child run identity.
     assigned_run_id: str | None = field(default=None, repr=False, compare=False)
+    store_history: bool = True
 
     def __post_init__(self) -> None:
+        if type(self.store_history) is not bool:
+            raise TypeError("store_history must be a bool")
         requested_skills = tuple(self.requested_skills)
         if not all(
             isinstance(skill, str) and skill.strip() for skill in requested_skills
@@ -344,6 +347,8 @@ class RunContext:
     # serialized as a live object. Checkpoints persist only stable ledger IDs.
     budget_ledger: Any | None = field(default=None, repr=False, compare=False)
     budget_lease: Any | None = field(default=None, repr=False, compare=False)
+
+    restored_context: str | None = field(default=None, init=False, repr=False)
 
     # Hook failures are ephemeral, including when a planner catches an error.
     policy_failure: Exception | None = field(

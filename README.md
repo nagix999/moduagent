@@ -10,7 +10,7 @@ Start with a normal model or Tool-calling loop. Add bounded Context Memory,
 validated Pydantic output, strict Plan-and-Execute, checkpoint recovery,
 Skills, and observability only when your application needs them.
 
-> Current version: **0.12.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
+> Current version: **0.13.0** · Status: **Alpha** · Python **3.10+** · **MIT License**
 
 New to ModuAgent? Follow the five short steps below. They use the stable Quick
 API; the explicit component API remains available for advanced composition.
@@ -94,10 +94,10 @@ server; ModuAgent does not host a model itself.
 Install the package:
 
 ```bash
-python -m pip install "moduagent==0.12.0"
+python -m pip install "moduagent==0.13.0"
 ```
 
-If your package index does not contain `0.12.0` yet and you already have a 0.12
+If your package index does not contain `0.13.0` yet and you already have a 0.13
 source checkout, install it from the repository root:
 
 ```bash
